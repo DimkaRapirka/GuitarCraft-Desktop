@@ -3,7 +3,9 @@
 [build]
   publish = "."
   command = ""
-  ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- ."
+  # Without a build cache Netlify sets CACHED_COMMIT_REF to COMMIT_REF, so the
+  # diff would always be empty and the deploy skipped: build in that case.
+  ignore = "test \"$CACHED_COMMIT_REF\" != \"$COMMIT_REF\" && git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- ."
 
 [[headers]]
   for = "/*"
