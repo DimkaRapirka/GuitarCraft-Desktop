@@ -41,6 +41,7 @@ impl Clarinot {
 }
 
 impl Processor for Clarinot {
+    fn reset(&mut self) { self.line.reset(); self.delay.reset(); self.depth.reset(); self.blend.reset(); self.feedback.reset(); self.wow.reset(); self.flutter.reset(); self.repeats.reset(); self.tap=self.delay.value; self.envelope.env=0.; }
     fn set(&mut self, params: &Value) {
         self.delay
             .set(num(params, "delay", 55.0).clamp(6.0, 400.0) * 0.001 * self.sr);

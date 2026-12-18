@@ -55,7 +55,21 @@ pub const MICS: &[MicModel] = &[
 
 /// Cabinet + mic IR, port of the JS `renderCabIR` (impulse + floor reflection through the same biquad chain).
 pub fn cab_ir(sr: f32, cab: &str, mic: &str, position: f32, distance: f32) -> Vec<f32> {
+    speaker_ir(sr, cab, mic, position, distance, 0)
+}
+
+/// Numbered cones are model variations, calculated once during IR construction.
+/// STD (0) uses the original coefficients. Room mics still hear the whole cabinet.
+pub(crate) fn speaker_ir(sr: f32, cab: &str, mic: &str, position: f32, distance: f32, speaker: u8) -> Vec<f32> {
     let c = CABS.iter().find(|x| x.id == cab).unwrap_or(&CABS[2]);
+    // Resonance, cone breakup frequency, high cutoff and midrange dip ratios.
+    let (res, breakup, cutoff, dip) = match (cab, speaker) {
+        ("4x12-v" | "4x12-g", 1) => (1.04, 0.94, 1.00, 0.87),
+        ("4x12-v" | "4x12-g", 2) => (1.02, 1.08, 1.12, 1.07),
+        ("4x12-v" | "4x12-g", 3) => (0.93, 0.91, 0.87, 1.18),
+        ("4x12-v" | "4x12-g", 4) => (0.96, 1.04, 0.94, 0.90),
+        _ => (1.0, 1.0, 1.0, 1.0),
+    };
     let m = MICS.iter().find(|x| x.id == mic).unwrap_or(&MICS[0]);
     let len = 2048usize;
     let mut x = vec![0f32; len]; x[0] = 1.0;
@@ -63,15 +77,15 @@ pub fn cab_ir(sr: f32, cab: &str, mic: &str, position: f32, distance: f32) -> Ve
     if refl < len { x[refl] = 0.18 + distance * 0.25; }
     let mut chain: Vec<Biquad> = vec![
         Biquad::new(sr, Kind::Highpass, c.hp.max(m.hp * 0.8), 0.8, 0.0),
-        Biquad::new(sr, Kind::Peaking, c.res, 2.2, c.res_gain),
+        Biquad::new(sr, Kind::Peaking, c.res * res, 2.2, c.res_gain),
         Biquad::new(sr, Kind::Lowshelf, 180.0, 0.7, m.prox * (1.0 - distance) - 1.5),
-        Biquad::new(sr, Kind::Peaking, c.dip.0, c.dip.2, c.dip.1),
+        Biquad::new(sr, Kind::Peaking, c.dip.0 * dip, c.dip.2, c.dip.1),
     ];
-    for (f, g, q) in c.peaks { chain.push(Biquad::new(sr, Kind::Peaking, *f, *q, g * (1.0 - position * 0.6))); }
+    for (f, g, q) in c.peaks { chain.push(Biquad::new(sr, Kind::Peaking, *f * breakup, *q, g * (1.0 - position * 0.6))); }
     chain.push(Biquad::new(sr, Kind::Peaking, m.peak.0, m.peak.2, m.peak.1));
     chain.push(Biquad::new(sr, Kind::Highshelf, m.shelf.0, 0.7, m.shelf.1));
-    chain.push(Biquad::new(sr, Kind::Lowpass, c.lp * lerp(1.25, 0.55, position), c.lp_q, 0.0));
-    chain.push(Biquad::new(sr, Kind::Lowpass, c.lp * lerp(1.4, 0.7, position) + 800.0, 0.6, 0.0));
+    chain.push(Biquad::new(sr, Kind::Lowpass, c.lp * cutoff * lerp(1.25, 0.55, position), c.lp_q, 0.0));
+    chain.push(Biquad::new(sr, Kind::Lowpass, c.lp * cutoff * lerp(1.4, 0.7, position) + 800.0, 0.6, 0.0));
     chain.push(Biquad::new(sr, Kind::Highshelf, 2600.0, 0.6, -4.0)); // real speakers roll off early
     chain.push(Biquad::new(sr, Kind::Peaking, 500.0, 0.8, 2.5)); // cone body
     for b in chain.iter_mut() { b.process(&mut x); }

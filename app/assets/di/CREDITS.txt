@@ -1,0 +1,50 @@
+GuitarCraft • Recorded DI loops
+
+Guitar-TECHS dataset, Zenodo record 14963133
+https://zenodo.org/records/14963133
+https://guitar-techs.github.io/
+Creators listed by Zenodo
+Hegel Emmanuel Pedroza Villalobos, Termeh Taheri, Wallace Abreu,
+Ryan Corey and Iran R. Roman.
+
+Source and adapted audio in the eight loops below are available under
+Creative Commons Attribution 4.0 International (CC BY 4.0).
+https://creativecommons.org/licenses/by/4.0/
+The contributors do not endorse GuitarCraft. Retain the credits and
+identify any additional changes when redistributing adapted recordings.
+
+Reference requested by the authors
+Hegel Pedroza, Wallace Abreu, Ryan M. Corey and Iran R. Roman (2025).
+Guitar-TECHS: An Electric Guitar Dataset Covering Techniques, Musical
+Excerpts, Chords and Scales Using a Diverse Array of Hardware.
+ICASSP 2025, pp. 1–5. https://doi.org/10.1109/ICASSP49660.2025.10887996
+
+Changes for GuitarCraft
+All eight loops use the direct instrument signal. The edits include
+mono conversion where necessary, trimming, short boundary fades, a
+32 Hz high-pass filter, gain adjustment and 16-bit PCM export at 48 kHz.
+No amp, speaker, gate, compression, reverb or click is printed in the loops.
+
+Original four-bar arrangements made with recorded strokes
+di_punch_e.wav     E, 120 BPM
+di_gallop_d.wav    Drop D, 160 BPM
+di_break_c.wav     Drop C, 90 BPM
+di_touch_e.wav     E, 100 BPM
+These are edited performances assembled note by note. The edits include
+varispeed transposition, combining the lower string with the attack from
+another string, layered power chords, timing, dynamics and release changes.
+The tunings describe the resulting notes. They are not the source tuning.
+Sources from the audio/directinput folders in the following ZIP archives
+P1_techniques     directinput_PalmMute.wav
+P1_singlenotes    directinput_allsinglenotes.wav
+P2_techniques     directinput_PalmMute.wav (di_break_c.wav only)
+
+Continuous four-bar excerpts from P3_music/audio/directinput
+di_chops.wav       directinput_11.wav   93 BPM, start 0 s
+di_arpeggio.wav    directinput_04.wav  110 BPM, start 0 s, counted double time
+di_funk.wav        directinput_06.wav   90 BPM, start 21.263333 s
+di_solo.wav        directinput_08.wav  110 BPM, start 0 s
+These retain the original timing within each excerpt.
+
+The four older synthesized examples (di_riff, di_chords, di_lead,
+di_open_strings) are separate GuitarCraft assets, outside this attribution.

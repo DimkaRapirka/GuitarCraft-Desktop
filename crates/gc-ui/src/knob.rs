@@ -105,6 +105,11 @@ pub fn fmt(p: &JsValue, v: f64) -> String {
         _ => format!("{v:.2}"),
     }
 }
+/// Update the control after an edit from another view without firing onChange.
+pub(crate) fn sync_value(root: &Element, v: f64) {
+    set(root, "gcValue", &v.into());
+    render(root, &get(&get(root, "gcOptions"), "param"), v);
+}
 fn render(root: &Element, p: &JsValue, v: f64) {
     let t = unit(p, v).clamp(0., 1.);
     style(

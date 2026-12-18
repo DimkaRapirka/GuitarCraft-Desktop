@@ -17,7 +17,23 @@ use wasm_bindgen::{prelude::*, JsCast};
 use web_sys::{Element, PointerEvent, WheelEvent};
 
 // View on stage: 0 cabinet front, 1 speaker close-up, 2 room plan.
-thread_local! {static VIEW:Cell<u8>=const{Cell::new(0)};}
+thread_local! {
+    static VIEW: Cell<u8> = const { Cell::new(0) };
+    // Editing focus is independent of audio solo, mute and preset history.
+    static FOCUS: Cell<&'static str> = const { Cell::new("a") };
+}
+
+fn four_speakers(c: &Value) -> bool {
+    c["mode"] != "ir" && matches!(text(c, "model"), "4x12-v" | "4x12-g")
+}
+fn speaker(c: &Value, g: &str) -> u8 {
+    let number = n(&c["mics"][g], "speaker", 0.);
+    if four_speakers(c) && (1.0..=4.0).contains(&number) && number.fract() == 0. {
+        number as u8
+    } else {
+        0
+    }
+}
 
 #[derive(Copy, Clone)]
 struct Art {
@@ -44,9 +60,32 @@ impl Art {
                 _ => ("cab_4x12v.png", 1., 0.30, 0.31, 0.13, Some((0.30, 0.69))),
             }
         };
-        // one speaker: mic B works the same cone, drawn a little lower so the two never overlap
-        let (bx, by) = b.unwrap_or((x, y + r * 0.62));
+        // Close-up shows a single mic on the centre line of the cone.
+        let (bx, by) = b.unwrap_or((x, if zoom { y } else { y + r * 0.62 }));
         Self { file, aspect, x, y, r, bx, by, zoom }
+    }
+    fn routed(c: &Value, zoom: bool) -> Self {
+        let mut art = Self::new(text(c, "model"), zoom);
+        if zoom || !four_speakers(c) { return art; }
+        let left = art.x;
+        let top = art.y;
+        let bottom = art.by;
+        let cone = |g: &str| match speaker(c, g) {
+            1 => (left, top),
+            2 => (1. - left, top),
+            3 => (left, bottom),
+            4 => (1. - left, bottom),
+            _ if g == "b" => (left, bottom),
+            _ => (left, top),
+        };
+        (art.x, art.y) = cone("a");
+        (art.bx, art.by) = cone("b");
+        if art.x == art.bx && art.y == art.by && c["mics"]["a"]["on"] == true && c["mics"]["b"]["on"] == true {
+            // Separate the two grab handles without changing either radial position.
+            art.y -= 0.043;
+            art.by += 0.043;
+        }
+        art
     }
     fn centre(self, g: &str) -> (f64, f64) {
         if g == "b" {
@@ -59,6 +98,10 @@ impl Art {
     fn head(self, g: &str, pos: f64) -> (f64, f64) {
         let (x, y) = self.centre(g);
         (x + pos * self.r / self.aspect, y)
+    }
+    fn position(self, g: &str, x: f64) -> f64 {
+        // The position knob spans the centre-to-right-edge rail. Never mirror past zero.
+        ((x - self.centre(g).0) * self.aspect / self.r).clamp(0., 1.)
     }
     fn width(self, d: f64) -> f64 {
         (if self.zoom { 0.62 } else { 0.4 }) * (1.15 - d * 0.45) / self.aspect * 100.
@@ -99,21 +142,35 @@ fn refresh(app: &JsValue) -> Result<(), JsValue> {
     let pics = doc().query_selector_all("#stage .cab-pic")?;
     for i in 0..pics.length() {
         let pic: Element = pics.get(i).unwrap().unchecked_into();
-        place(&pic, Art::new(text(&c, "model"), pic.class_list().contains("close")), &c);
+        place(&pic, Art::routed(&c, pic.class_list().contains("close")), &c);
     }
     if let Some(plan) = doc().query_selector("#stage .room-plan")? {
         plan.set_inner_html(&plan_svg(&c));
     }
     Ok(())
 }
+fn focused(c: &Value) -> Option<&'static str> {
+    let first = FOCUS.with(Cell::get);
+    [first, if first == "a" { "b" } else { "a" }]
+        .into_iter()
+        .find(|g| c["mics"][*g]["on"] == true)
+}
 fn place(pic: &Element, art: Art, c: &Value) {
     for g in ["a", "b"] {
         let m = &c["mics"][g];
-        let shown = m["on"] == true;
+        let shown = m["on"] == true && (!art.zoom || focused(c) == Some(g));
         let pos = n(m, "position", 0.3);
         let (hx, hy) = art.head(g, pos);
+        let mirrored = !art.zoom && art.centre(g).0 > 0.62 && four_speakers(c);
+        let direction = if mirrored { -1. } else { 1. };
         let left = format!("{}%", 100. * hx);
         let tilt = n(m, "angle", 0.) * 40.;
+        if let Some(rail) = pic.query_selector(&format!(".rail-{g}")).ok().flatten() {
+            let (x, y) = art.centre(g);
+            style(&rail, "left", &format!("{}%", 100. * x));
+            style(&rail, "top", &format!("{}%", 100. * y));
+            style(&rail, "display", if shown { "" } else { "none" });
+        }
         for sel in [format!(".mic-{g}"), format!(".aim-{g}")] {
             if let Some(el) = pic.query_selector(&sel).ok().flatten() {
                 style(&el, "display", if shown { "" } else { "none" });
@@ -124,9 +181,13 @@ fn place(pic: &Element, art: Art, c: &Value) {
         if let Some(st) = pic.query_selector(&format!(".stand-{g}")).ok().flatten() {
             let d = n(m, "distance", 0.2);
             style(&st, "display", if shown { "" } else { "none" });
-            style(&st, "left", &format!("{}%", 100. * hx + art.width(d) * 0.86));
-            style(&st, "top", &format!("{}%", 100. * hy - 1.5));
-            style(&st, "height", &format!("{}%", 100. * (1.12 - hy)));
+            let arm = art.width(d) * 0.86;
+            let top = 100. * hy - arm * art.aspect * tilt.to_radians().sin() - 1.5;
+            style(&st, "left", &format!("{}%", 100. * hx + direction * arm * tilt.to_radians().cos()));
+            style(&st, "transform-origin", "left top");
+            style(&st, "transform", &format!("scaleX({direction})"));
+            style(&st, "top", &format!("{top}%"));
+            style(&st, "height", &format!("{}%", 112. - top));
         }
         if let Some(el) = pic.query_selector(&format!(".mic-{g}")).ok().flatten() {
             let d = n(m, "distance", 0.2);
@@ -136,25 +197,31 @@ fn place(pic: &Element, art: Art, c: &Value) {
             style(
                 &el,
                 "transform",
-                &format!("translate(-3%, -50%) rotate({}deg)", -tilt),
+                &format!("translate(-3%, -50%) scaleX({direction}) rotate({}deg)", -tilt),
             );
         }
     }
 }
-/// Which close mic the pointer means: the one whose head is nearer (B only when it is on).
-fn pick(c: &Value, art: Art, fx: f64, fy: f64) -> &'static str {
-    if c["mics"]["b"]["on"] != true {
-        return "a";
+/// Ignore hidden and muted mics for both dragging and scrolling.
+fn pick(c: &Value, art: Art, fx: f64, fy: f64) -> Option<&'static str> {
+    if art.zoom || c["mics"]["a"]["on"] != true || c["mics"]["b"]["on"] != true {
+        return focused(c);
     }
     let d = |g: &str| {
         let (x, y) = art.head(g, n(&c["mics"][g], "position", 0.3));
         ((x - fx) * art.aspect).powi(2) + (y - fy).powi(2)
     };
-    if d("b") < d("a") {
-        "b"
-    } else {
-        "a"
+    Some(if d("b") < d("a") { "b" } else { "a" })
+}
+fn move_mic(app: &JsValue, g: &str, key: &str, label: &str, v: f64) -> Result<(), JsValue> {
+    edit(app, label, Some(&format!("cab-{g}-{key}")), |c| {
+        c["mics"][g][key] = json!(v);
+    })?;
+    // Wheel and drag gestures bypass the knob's own handler.
+    if let Some(k) = doc().query_selector(&format!("#stage [data-knob='cab.{g}.{key}']"))? {
+        crate::knob::sync_value(&k, v);
     }
+    Ok(())
 }
 fn drag(app: &JsValue, art: Art, pic: &Element, e: &PointerEvent, g: &str) -> Result<(), JsValue> {
     let r = pic.get_bounding_client_rect();
@@ -162,11 +229,8 @@ fn drag(app: &JsValue, art: Art, pic: &Element, e: &PointerEvent, g: &str) -> Re
         return Ok(());
     }
     let fx = (e.client_x() as f64 - r.left()) / r.width();
-    let pos = ((fx - art.centre(g).0) * art.aspect / art.r).abs().clamp(0., 1.);
-    let g = g.to_owned();
-    edit(app, "Позиция микрофона", Some(&*format!("cab-{g}-position")), |c| {
-        c["mics"][g.as_str()]["position"] = json!(pos)
-    })
+    let pos = art.position(g, fx - num(pic, "gcGrabOffset", 0.));
+    move_mic(app, g, "position", "Позиция микрофона", pos)
 }
 
 struct Room {
@@ -284,6 +348,14 @@ fn plan_drag(app: &JsValue, el: &Element, e: &PointerEvent, first: bool) -> Resu
     })
 }
 
+fn mic_target(target: Option<web_sys::EventTarget>) -> Option<&'static str> {
+    let el = target?.dyn_into::<Element>().ok()?;
+    match el.get_attribute("data-mic")?.as_str() {
+        "a" => Some("a"),
+        "b" => Some("b"),
+        _ => None,
+    }
+}
 fn front(app: &JsValue, stage: &Element, c: &Value, view: u8, ir: bool) -> Result<(), JsValue> {
     if view == 2 {
         let plan = child(stage, "div", "room-plan", "");
@@ -316,16 +388,21 @@ fn front(app: &JsValue, stage: &Element, c: &Value, view: u8, ir: bool) -> Resul
         }
         return Ok(());
     }
-    let art = Art::new(text(c, "model"), view == 1);
+    let art = Art::routed(c, view == 1);
     let pic = child(stage, "div", "cab-pic", "");
     pic.class_list().toggle_with_force("ir", ir)?;
     pic.class_list().toggle_with_force("close", art.zoom)?;
     style(&pic, "aspect-ratio", &art.aspect.to_string());
     style(&pic, "--cab-img", &format!("url(assets/gear/{})", art.file));
     for g in ["a", "b"] {
-        child(&pic, "i", &format!("mic-aim aim-{g}"), &g.to_uppercase());
+        let rail = child(&pic, "i", &format!("mic-rail rail-{g}"), "");
+        style(&rail, "width", &format!("{}%", 100. * art.r / art.aspect));
+        let aim = child(&pic, "i", &format!("mic-aim aim-{g}"), &g.to_uppercase());
+        attr(&aim, "data-mic", g);
+        attr(&aim, "data-speaker", &speaker(c, g).to_string());
         child(&pic, "i", &format!("mic-stand stand-{g}"), "");
-        child(&pic, "div", &format!("mic-side mic-{g}"), "");
+        let mic = child(&pic, "div", &format!("mic-side mic-{g}"), "");
+        attr(&mic, "data-mic", g);
     }
     attr(
         &pic,
@@ -342,7 +419,7 @@ fn front(app: &JsValue, stage: &Element, c: &Value, view: u8, ir: bool) -> Resul
         );
         return Ok(());
     }
-    for kind in ["pointerdown", "pointermove", "pointerup", "pointercancel"] {
+    for kind in ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"] {
         on(&pic, kind, app, move |app, e| {
             let el: Element = e.current_target().unwrap().unchecked_into();
             let e: PointerEvent = e.unchecked_into();
@@ -352,16 +429,27 @@ fn front(app: &JsValue, stage: &Element, c: &Value, view: u8, ir: bool) -> Resul
                     let r = el.get_bounding_client_rect();
                     let fx = (e.client_x() as f64 - r.left()) / r.width().max(1.);
                     let fy = (e.client_y() as f64 - r.top()) / r.height().max(1.);
-                    let g = pick(&cab_now(app)?, art, fx, fy);
+                    if e.button() != 0 || get(&el, "gcDrag").as_f64().is_some() {
+                        return Ok(());
+                    }
+                    let c = cab_now(app)?;
+                    let grabbed = mic_target(e.target());
+                    let Some(g) = grabbed.or_else(|| pick(&c, art, fx, fy)) else { return Ok(()) };
+                    let head = art.head(g, n(&c["mics"][g], "position", 0.3)).0;
+                    let offset = if grabbed.is_some() { fx - head } else { 0. };
+                    e.prevent_default();
+                    set(&el, "gcGrabOffset", &offset.into());
                     set(&el, "gcDrag", &pointer.into());
                     set(&el, "gcMic", &g.into());
+                    el.class_list().add_1("dragging")?;
                     let _ = el.set_pointer_capture(pointer);
-                    drag(app, art, &el, &e, g)
+                    if grabbed.is_some() { Ok(()) } else { drag(app, art, &el, &e, g) }
                 }
                 _ if get(&el, "gcDrag").as_f64() != Some(pointer as f64) => Ok(()),
                 "pointermove" => drag(app, art, &el, &e, &string(&el, "gcMic")),
                 _ => {
                     set(&el, "gcDrag", &JsValue::NULL);
+                    el.class_list().remove_1("dragging")?;
                     let _ = el.release_pointer_capture(pointer);
                     update_views(app)
                 }
@@ -374,12 +462,12 @@ fn front(app: &JsValue, stage: &Element, c: &Value, view: u8, ir: bool) -> Resul
         e.prevent_default();
         let c = cab_now(app)?;
         let r = el.get_bounding_client_rect();
-        let g = pick(
+        let Some(g) = mic_target(e.target()).or_else(|| pick(
             &c,
             art,
             (e.client_x() as f64 - r.left()) / r.width().max(1.),
             (e.client_y() as f64 - r.top()) / r.height().max(1.),
-        );
+        )) else { return Ok(()) };
         let delta = if e.delta_y() != 0. { e.delta_y() } else { e.delta_x() };
         let key = if e.shift_key() { "angle" } else { "distance" };
         let v = (n(&c["mics"][g], key, 0.) + delta / 800.).clamp(0., 1.);
@@ -388,9 +476,7 @@ fn front(app: &JsValue, stage: &Element, c: &Value, view: u8, ir: bool) -> Resul
         } else {
             "Дистанция микрофона"
         };
-        edit(app, label, Some(&*format!("cab-{g}-{key}")), |c| {
-            c["mics"][g][key] = json!(v)
-        })
+        move_mic(app, g, key, label, v)
     });
     Ok(())
 }
@@ -468,6 +554,36 @@ fn names(kind: &str) -> Vec<(&'static str, &'static str)> {
         .map(|(id, m)| (id.as_str(), text(m, "name")))
         .collect()
 }
+fn speaker_buttons(app: &JsValue, root: &Element, c: &Value, g: &'static str) {
+    let row = child(root, "div", "ms-speakers", "");
+    attr(&row, "role", "group");
+    attr(&row, "aria-label", &crate::i18n::message("Динамик · MIC {}", &[&g.to_uppercase()]));
+    let current = speaker(c, g);
+    for (number, name, hint) in [
+        (0, "STD", "Исходный отклик кабинета"),
+        (1, "1", "Верхний левый · акцент на середине"),
+        (2, "2", "Верхний правый · яркий верх"),
+        (3, "3", "Нижний левый · тёплый звук"),
+        (4, "4", "Нижний правый · плотный низ"),
+    ] {
+        let b = button(&row, "ms-cone", hint, name);
+        attr(&b, "data-speaker", &number.to_string());
+        attr(&b, "aria-label", &format!("{name} · {}", crate::i18n::text(hint)));
+        attr(&b, "aria-pressed", if current == number { "true" } else { "false" });
+        on(&b, "click", app, move |app, _| {
+            FOCUS.with(|f| f.set(g));
+            let side = doc().query_selector(".cab-side")?;
+            let scroll = side.map_or(0, |el| el.scroll_top());
+            switch(app, "Динамик 4×12", |c| {
+                c["mics"][g]["speaker"] = json!(number);
+            })?;
+            if let Some(side) = doc().query_selector(".cab-side")? {
+                side.set_scroll_top(scroll);
+            }
+            Ok(())
+        });
+    }
+}
 /// One mixer channel: Mic A, Mic B or the room pair.
 fn strip(app: &JsValue, root: &Element, c: &Value, g: &'static str, ir: bool) -> Result<(), JsValue> {
     let room = g == "room";
@@ -494,7 +610,19 @@ fn strip(app: &JsValue, root: &Element, c: &Value, g: &'static str, ir: bool) ->
         "b" => "MIC B",
         _ => "ROOM",
     };
-    child(&head, "b", "", title);
+    if !room && !ir && root.closest(".cab-editor")?.is_some() {
+        let focus = button(&head, "ms-focus", "Показать этот микрофон крупно без изменения звука", title);
+        let selected = VIEW.with(Cell::get) == 1 && focused(c) == Some(g);
+        attr(&focus, "aria-pressed", if selected { "true" } else { "false" });
+        set(&focus, "disabled", &(!active).into());
+        on(&focus, "click", app, move |app, _| {
+            FOCUS.with(|f| f.set(g));
+            VIEW.with(|v| v.set(1));
+            invoke(app, "renderStage", &[]).map(drop)
+        });
+    } else {
+        child(&head, "b", "", title);
+    }
     let s = button(&head, if solo { "ms-solo on" } else { "ms-solo" }, "Соло: слушать только этот канал", "S");
     if dead {
         set(&led, "disabled", &true.into());
@@ -537,6 +665,9 @@ fn strip(app: &JsValue, root: &Element, c: &Value, g: &'static str, ir: bool) ->
                 }
             })
         });
+        if !room && four_speakers(c) {
+            speaker_buttons(app, &el, c, g);
+        }
         let knobs = child(&el, "div", "ms-knobs", "");
         let list: Vec<(&'static str, &'static str, Value, f64)> = if room {
             vec![
@@ -661,13 +792,21 @@ pub fn render_cab(app: JsValue, stage: Element) -> Result<Element, JsValue> {
     } else if ir {
         crate::i18n::message("Свой IR · {}", &[text(&c, "irName")])
     } else {
-        let mic = |g: &str| text(&EQUIPMENT["mics"][text(&c["mics"][g], "mic")], "name");
+        let mic = |g: &str| {
+            let name = text(&EQUIPMENT["mics"][text(&c["mics"][g], "mic")], "name");
+            match speaker(&c, g) {
+                0 => name.to_owned(),
+                number => format!("{name} · #{number}"),
+            }
+        };
         let mut s = format!(
             "{} · A: {}",
             text(&EQUIPMENT["cabs"][text(&c, "model")], "name"),
             mic("a")
         );
-        if c["mics"]["b"]["on"] == true {
+        if view == 1 && focused(&c) == Some("b") {
+            s = format!("{} · B: {}", text(&EQUIPMENT["cabs"][text(&c, "model")], "name"), mic("b"));
+        } else if view != 1 && c["mics"]["b"]["on"] == true {
             s += &format!(" · B: {}", mic("b"));
         }
         s
@@ -779,4 +918,66 @@ pub fn render_cab(app: JsValue, stage: Element) -> Result<Element, JsValue> {
         });
     }
     Ok(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_stops_at_centre_and_inverts_drawn_position() {
+        for id in ["1x12-open", "2x12-chime", "4x12-v", "4x12-g", "1x10-tiny"] {
+            for zoom in [false, true] {
+                let art = Art::new(id, zoom);
+                for mic in ["a", "b"] {
+                    assert_eq!(art.position(mic, 0.), 0.);
+                    assert_eq!(art.position(mic, 1.), 1.);
+                    for pos in [0., 0.25, 0.6, 1.] {
+                        let (x, _) = art.head(mic, pos);
+                        assert!((art.position(mic, x) - pos).abs() < 1e-8);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn assigned_cones_keep_two_separate_handles_and_the_same_drag_range() {
+        for model in ["4x12-v", "4x12-g"] {
+            let mut c = json!({"model": model,"mics":{"a":{"on":true},"b":{"on":true}}});
+            for id in 1..=4 {
+                c["mics"]["a"]["speaker"] = json!(id);
+                c["mics"]["b"]["speaker"] = json!(id);
+                let art = Art::routed(&c, false);
+                assert_eq!(art.x > 0.5, id % 2 == 0);
+                assert_eq!(art.y > 0.5, id > 2);
+                assert_eq!(art.x, art.bx);
+                assert!(art.by - art.y > 0.08);
+                for mic in ["a","b"] {
+                    let (x,y) = art.head(mic,0.3);
+                    assert_eq!(pick(&c,art,x,y),Some(mic));
+                    assert!((art.position(mic,x)-0.3).abs()<0.000001);
+                    assert_eq!(Art::routed(&c,true).centre(mic),(0.5,0.5));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn closeup_follows_focus_while_front_picks_the_nearest_enabled_mic() {
+        let front = Art::new("4x12-v", false);
+        let zoom = Art::new("4x12-v", true);
+        let mut c = json!({"mics":{"a":{"on":true},"b":{"on":true}}});
+        FOCUS.with(|f| f.set("b"));
+        assert_eq!(pick(&c, zoom, 0.5, 0.5), Some("b"));
+        assert_eq!(pick(&c, front, front.x, front.y), Some("a"));
+        assert_eq!(pick(&c, front, front.bx, front.by), Some("b"));
+        c["mics"]["b"]["on"] = json!(false);
+        assert_eq!(pick(&c, zoom, 0.5, 0.5), Some("a"));
+        c["mics"]["a"]["on"] = json!(false);
+        assert_eq!(pick(&c, front, 0.5, 0.5), None);
+        c["mics"]["b"]["on"] = json!(true);
+        assert_eq!(pick(&c, front, front.x, front.y), Some("b"));
+        FOCUS.with(|f| f.set("a"));
+    }
 }

@@ -45,6 +45,7 @@ impl FuzzFactory {
 }
 
 impl Processor for FuzzFactory {
+    fn reset(&mut self) { self.volume.reset(); self.gate.reset(); self.comp.reset(); self.drive.reset(); self.stab.reset(); self.input.reset(); self.clip.reset(); self.dc_block.reset(); self.feedback.reset(); self.noise=Lcg(27); self.envelope=0.; }
     fn set(&mut self, params: &Value) {
         let knob = |id, default| num(params, id, default).clamp(0.0, 1.0);
         self.volume.set(knob("volume", 0.35));

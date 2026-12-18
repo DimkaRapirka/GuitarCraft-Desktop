@@ -32,6 +32,20 @@ DI-запись	DI recording
 Выход	Output
 выход	output
 Устройство входа	Input device
+Активный вход	Active input
+{} · {} · вход {}	{} · {} · input {}
+вход: выберите доступное устройство входа	Input device unavailable. Select another input.
+Настройка INPUT	Input calibration
+Играйте с обычной атакой 6 секунд. Целевой пик −12 dBFS.	Play normally for 6 seconds. Target peak −12 dBFS.
+Запустите DI перед измерением. Целевой пик −12 dBFS.	Start DI playback before measuring. Target peak −12 dBFS.
+Измерить	Measure
+Применить INPUT	Apply INPUT
+Измерение · {} с	Measuring · {} s
+Пик {} dBFS · INPUT {} дБ	Peak {} dBFS · INPUT {} dB
+Слишком громко. Снизьте уровень источника и повторите.	Too hot. Lower the source level and try again.
+Слабый сигнал. Проверьте источник и повторите.	Weak signal. Check the source and try again.
+Нет потока. Проверьте аудиоустройство.	No stream. Check the audio device.
+Уровень INPUT применён	INPUT gain applied
 Канал интерфейса	Interface channel
 Список каналов появится после включения живого входа	Select a live input to list its channels.
 Сигнал интерфейса (до INPUT)	Interface signal (before INPUT)
@@ -557,6 +571,7 @@ MIDI Learn: «{}». Подвигайте регулятор на контрол�
 Тяните микрофон: центр ↔ край диффузора. Колесо: дистанция, Shift+колесо: угол	Drag a mic: cone center ↔ edge. Wheel: distance, Shift+wheel: angle
 Включить / выключить	On / off
 Соло: слушать только этот канал	Solo: hear only this channel
+Показать этот микрофон крупно без изменения звука	Show this mic in close-up without changing the mix
 Свой IR заменяет оба близких микрофона	Your IR replaces both close mics
 Помещение	Room
 Модель микрофона	Microphone model
@@ -715,3 +730,50 @@ PNG, JPG или WebP: он напечатается на корпусе	PNG, JPG
 Проверяем…	Checking…
 Установлена последняя версия ({})	You have the latest version ({})
 Не удалось проверить обновления: {}	Could not check for updates: {}
+Аудиодрайвер	Audio driver
+ASIO · {} (недоступен)	ASIO · {} (unavailable)
+Драйверы ASIO не найдены. Установите драйвер интерфейса и откройте настройки заново.	No ASIO drivers found. Install your interface driver and reopen Settings.
+ASIO использует один драйвер для входа и выхода. Для Apollo выберите Universal Audio.	ASIO uses one driver for input and output. For Apollo select Universal Audio.
+Подключение ASIO	ASIO connection
+Если устройство занято, закройте другую аудиопрограмму и повторите.	If the interface is busy, close the other audio application and retry.
+Подключиться заново	Reconnect
+Сбросить каналы	Reset routing
+ASIO: настройки драйвера изменились. Подключитесь заново.	ASIO settings changed. Reconnect your interface.
+{} кГц · {} сэмплов	{} kHz · {} samples
+Частоту и буфер задаёт драйвер. После изменения нажмите «Подключиться заново».	Rate and buffer size follow the driver. Click Reconnect after changes.
+Вход VST3	VST3 input
+Сигнал дорожки до INPUT	Track signal before INPUT
+Аудиоинтерфейс и мониторинг настраиваются в DAW. Для стерео учитывается более громкий канал.	Set up your interface and monitoring in your DAW. Stereo measurements use the louder channel.
+Запустите DI или играйте 6 секунд. Целевой пик −12 dBFS. Примените предложенное усиление вручную.	Play your DI or guitar for 6 seconds. Target peak −12 dBFS. Apply the suggested gain manually.
+Нет сигнала от DAW. Включите воспроизведение или мониторинг дорожки и повторите.	No audio from the DAW. Start playback or enable track monitoring and try again.
+DAW SYNC берёт темп проекта. Для ручного темпа выключите DAW SYNC и используйте BPM или TAP внизу.	DAW SYNC follows the project tempo. For manual tempo, turn it off and use BPM or TAP below.
+Динамик · MIC {}	Speaker · MIC {}
+Исходный отклик кабинета	Original cabinet response
+Верхний левый · акцент на середине	Top left · forward mids
+Верхний правый · яркий верх	Top right · bright highs
+Нижний левый · тёплый звук	Bottom left · warm
+Нижний правый · плотный низ	Bottom right · full low end
+Динамик 4×12	4×12 speaker
+Характер усилителя	Amp voicing
+Чёткая атака и короткий низ	Sharp attack and tight lows
+Певучая середина и плавное затухание	Singing mids and a smooth decay
+Исходный звук канала	Original channel sound
+E · Плотный рифф	E · Tight riff
+Drop D · Галоп	Drop D · Gallop
+Drop C · Брейкдаун	Drop C · Breakdown
+E · Сила удара	E · Pick dynamics
+Аккорды · Отсечки	Chord stops
+Арпеджио · Перебор	Arpeggio
+Фанк · Двойные ноты	Funk · Double stops
+Лид · Фразировка	Lead · Phrasing
+Palm mute · риффы	Palm mute · Riffs
+Живые партии	Live takes
+Классика · синтез	Classic · Synthesized
+Свои файлы	My files
+Выбрать DI-партию	Select DI loop
+Монтаж из записанных ударов · Guitar-TECHS	Edited from recorded strokes · Guitar-TECHS
+Живое исполнение · Guitar-TECHS	Live performance · Guitar-TECHS
+Применить темп партии к задержке и метроному	Use loop tempo for delay and metronome
+Темп не указан	Unknown tempo
+Файл…	File…
+Открыть свою DI-запись	Open your DI recording

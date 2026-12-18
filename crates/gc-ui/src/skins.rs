@@ -141,16 +141,61 @@ pub(crate) fn layout(s: &Value) -> Value {
         lay[text(p, "id")] =
             json!({"x":x0+0.295+(x1-x0-0.335)*i as f64/(params.len()-1).max(1) as f64,"y":y});
     }
-    for ovs in [&s["positions"], &layouts()[text(s, "id")]] {
-        if let Some(o) = ovs.as_object() {
-            for (id, pos) in o {
-                if pos["x"].is_number() && pos["y"].is_number() && lay.get(id).is_some() {
-                    lay[id] = pos.clone();
-                }
-            }
-        }
+    for positions in [&s["positions"], &layouts()[text(s, "id")]] {
+        apply_positions(&mut lay, positions);
     }
     lay
+}
+fn apply_positions(lay: &mut Value, positions: &Value) {
+    let Some(overrides) = positions.as_object() else { return };
+    for (id, pos) in overrides {
+        if pos["x"].is_number() && pos["y"].is_number() && lay.get(id).is_some() {
+            lay[id] = pos.clone();
+        }
+    }
+    // Older skins saved the whole six-knob row, even when only the channel selector moved.
+    // Fit Depth into a regular row without rewriting imported files or stored coordinates.
+    let old = ["gain", "bass", "mid", "treble", "presence", "master"];
+    if overrides.contains_key("depth") || !old.iter().all(|id| overrides.contains_key(*id)) {
+        return;
+    }
+    let left = lay["gain"]["x"].as_f64().unwrap();
+    let right = lay["master"]["x"].as_f64().unwrap();
+    let y = lay["gain"]["y"].as_f64().unwrap();
+    let step = (right - left) / (old.len() - 1) as f64;
+    if step <= 0. || !old.iter().enumerate().all(|(i, id)| {
+        let pos = &lay[*id];
+        (pos["x"].as_f64().unwrap() - (left + step * i as f64)).abs() < 0.015
+            && (pos["y"].as_f64().unwrap() - y).abs() < 0.03
+    }) {
+        return;
+    }
+    let params = list(&EQUIPMENT["params"]["amp"]);
+    for (i, p) in params.iter().enumerate() {
+        lay[text(p, "id")]["x"] = json!(left + (right - left) * i as f64 / (params.len() - 1) as f64);
+    }
+    lay["depth"]["y"] = lay["presence"]["y"].clone();
+}
+
+#[test]
+fn legacy_amp_row_fits_depth_and_keeps_custom_positions_on_reload() {
+    let mut old = json!({"channel":{"x":0.19,"y":0.4}});
+    for (i, id) in ["gain", "bass", "mid", "treble", "presence", "master"].iter().enumerate() {
+        old[*id] = json!({"x":0.35 + i as f64 * 0.1, "y":0.4});
+    }
+    let mut lay = old.clone();
+    lay["depth"] = json!({"x":0.76,"y":0.23});
+    apply_positions(&mut lay, &old);
+    assert_eq!(lay["channel"], old["channel"]);
+    assert_eq!(lay["depth"]["y"], 0.4);
+    for pair in list(&EQUIPMENT["params"]["amp"]).windows(2) {
+        let x = |p| lay[text(p, "id")]["x"].as_f64().unwrap();
+        assert!(x(&pair[1]) - x(&pair[0]) > 0.08);
+    }
+    let mut saved = lay.clone();
+    saved["depth"] = json!({"x":0.42,"y":0.72});
+    apply_positions(&mut lay, &saved);
+    assert_eq!(lay, saved);
 }
 pub(crate) fn place(el: &Element, p: &Value) {
     style(
@@ -300,6 +345,38 @@ pub(crate) async fn render_mini(app: JsValue, wrap: Element, width: f64) -> Resu
     let lay = Rc::new(RefCell::new(layout(&s)));
     controls(&app, &frame, &ctl, &s, &lay, &ch, false, width)
 }
+/// The amp editor and the whole-chain view edit the same per-channel voice.
+pub(crate) fn voice_switch(app: &JsValue, root: &Element, amp: &Value) -> Option<&'static str> {
+    let (ch, alt, label, tip) = match text(amp, "channel") {
+        "rhythm" => ("rhythm", "punch", "Punch", "Чёткая атака и короткий низ"),
+        "lead" => ("lead", "sustain", "Sustain", "Певучая середина и плавное затухание"),
+        _ => return None,
+    };
+    let enabled = amp["channels"][ch]["voice"] == alt;
+    let group = child(root, "div", "amp-voices", "");
+    attr(&group, "role", "group");
+    attr(&group, "aria-label", &crate::i18n::text("Характер усилителя"));
+    for (value, name, hint) in [
+        ("classic", "Classic", "Исходный звук канала"),
+        (alt, label, tip),
+    ] {
+        let b = button(&group, "amp-voice", hint, name);
+        let chosen = (value == alt) == enabled;
+        attr(&b, "data-voice", value);
+        attr(&b, "aria-pressed", if chosen { "true" } else { "false" });
+        on(&b, "click", app, move |a, _| {
+            if chosen {
+                return Ok(());
+            }
+            store::edit(a, "Характер усилителя", None, |s| {
+                s["amp"]["channels"][ch]["voice"] = json!(value);
+            })?;
+            crate::editor::update_views(a)
+        });
+    }
+    enabled.then_some(tip)
+}
+
 pub async fn render(app: JsValue, wrap: Element) -> Result<(), JsValue> {
     let all = all().await?;
     crate::combo::preload().await;
@@ -350,9 +427,10 @@ pub async fn render(app: JsValue, wrap: Element) -> Result<(), JsValue> {
             "Разметка: перетащите ручки на панель",
         );
     } else {
+        let voice = voice_switch(&app, &bar, &state["amp"]);
         let desc = child(&bar, "span", "amp-desc", "");
         child(&desc, "b", "", text(chan, "name"));
-        let description = crate::i18n::text(text(chan, "desc"));
+        let description = crate::i18n::text(voice.unwrap_or_else(|| text(chan, "desc")));
         desc.append_child(&doc().create_text_node(&format!(" · {description}")))?;
     }
     child(&bar, "div", "grow", "");

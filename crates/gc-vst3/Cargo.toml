@@ -1,0 +1,36 @@
+[package]
+name = "gc-vst3"
+version = "0.14.0"
+edition = "2021"
+publish = false
+description = "GuitarCraft VST3 guitar rack and pedalboard"
+
+[lib]
+name = "guitarcraft_vst3"
+crate-type = ["cdylib"]
+
+[dependencies]
+gc-dsp = { path = "../gc-dsp" }
+nice-plug = { path = "../../vendor/nice-plug", default-features = false, features = ["vst3", "editor"] }
+gc-model = { path = "../gc-model" }
+serde_json = "1"
+parking_lot = "0.12"
+dirs = "5"
+symphonia = { version = "0.5", features = ["mp3", "flac", "vorbis", "wav", "pcm"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+wry = { version = "=0.57.3", default-features = false }
+tempfile = "3"
+rfd = { version = "0.17", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+serde = { version = "1", features = ["derive"] }
+arboard = { version = "3", default-features = false }
+
+[target.'cfg(all(windows, target_env="gnu"))'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
+
+[build-dependencies]
+wasm-bindgen-cli-support = "=0.2.130"
+
+[features]
+editor-test = []

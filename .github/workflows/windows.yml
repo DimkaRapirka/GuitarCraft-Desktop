@@ -13,7 +13,20 @@ jobs:
           node-version: '22'
       - run: rustup target add wasm32-unknown-unknown
       - run: npm ci
-      - run: cargo test --release --locked -p gc-model -p gc-dsp -p gc-mcp -p guitarcraft --features guitarcraft/custom-protocol
+      - run: cargo test --release --locked --workspace --features guitarcraft/custom-protocol
+      - run: npm run bundle:vst3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Load and render the Windows VST3
+        run: |
+          python -m pip install --only-binary=:all: pedalboard==0.9.17 numpy
+          python tools/check-vst3.py target/release/bundle/vst3/GuitarCraft.vst3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GuitarCraft-VST3-Windows-x64
+          path: target/release/bundle/vst3/
+          if-no-files-found: error
       - run: npm run bundle
       - name: Verify installed application and sidecar
         shell: pwsh

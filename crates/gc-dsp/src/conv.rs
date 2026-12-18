@@ -15,12 +15,13 @@ impl DelayLine {
         let i0 = r.floor() as usize % n; let fr = r - r.floor();
         self.buf[i0] * (1.0 - fr) + self.buf[(i0 + 1) % n] * fr
     }
-    pub fn reset(&mut self) { self.buf.iter_mut().for_each(|v| *v = 0.0); }
+    pub fn reset(&mut self) { self.buf.fill(0.0); self.w = 0; }
 }
 
 const B: usize = 256;
 
 pub struct Convolver {
+    fft_scratch: Vec<Complex32>,
     head: Vec<f32>, hist: Vec<f32>, hpos: usize,
     // FFT tail
     parts: Vec<Vec<Complex32>>, fdl: Vec<Vec<Complex32>>, fdl_pos: usize,
@@ -44,7 +45,18 @@ impl Convolver {
         }
         let fdl = (0..nparts).map(|_| fwd.make_output_vec()).collect();
         Self { hist: vec![0.0; head.len().max(1)], head, hpos: 0, parts, fdl, fdl_pos: 0, scratch_f: fwd.make_output_vec(), acc: fwd.make_output_vec(),
+            fft_scratch: vec![Complex32::default(); fwd.get_scratch_len().max(inv.get_scratch_len())],
             fwd, inv, inbuf: vec![0.0; 2 * B], fill: 0, outq: vec![0.0; B], scratch_t: vec![0.0; 2 * B] }
+    }
+    /// Clear a transport discontinuity without replanning FFTs or reallocating IRs.
+    pub fn reset(&mut self) {
+        self.hist.fill(0.);
+        self.inbuf.fill(0.);
+        self.outq.fill(0.);
+        for block in &mut self.fdl { block.fill(Complex32::default()); }
+        self.hpos = 0;
+        self.fdl_pos = 0;
+        self.fill = 0;
     }
     pub fn len_taps(&self) -> usize { self.head.len() + self.parts.len() * B }
     #[inline]
@@ -69,7 +81,7 @@ impl Convolver {
     fn block(&mut self) {
         let np = self.parts.len();
         self.scratch_t.copy_from_slice(&self.inbuf);
-        self.fwd.process(&mut self.scratch_t, &mut self.scratch_f).ok();
+        self.fwd.process_with_scratch(&mut self.scratch_t, &mut self.scratch_f, &mut self.fft_scratch).ok();
         self.fdl_pos = (self.fdl_pos + np - 1) % np;
         self.fdl[self.fdl_pos].copy_from_slice(&self.scratch_f);
         self.acc.iter_mut().for_each(|c| *c = Complex32::new(0.0, 0.0));
@@ -79,7 +91,7 @@ impl Convolver {
         }
         // real FFT requires zero imaginary parts at DC/Nyquist
         self.acc[0].im = 0.0; let last = self.acc.len() - 1; self.acc[last].im = 0.0;
-        self.inv.process(&mut self.acc, &mut self.scratch_t).ok();
+        self.inv.process_with_scratch(&mut self.acc, &mut self.scratch_t, &mut self.fft_scratch).ok();
         let norm = 1.0 / (2 * B) as f32;
         for i in 0..B { self.outq[i] = self.scratch_t[B + i] * norm; }
         self.inbuf.copy_within(B.., 0);

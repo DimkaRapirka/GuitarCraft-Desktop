@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/gc-model", "crates/gc-ui", "crates/gc-dsp", "crates/gc-mcp", "src-tauri"]
+exclude = ["vendor/nice-plug"]
+members = ["crates/gc-model", "crates/gc-ui", "crates/gc-dsp", "crates/gc-mcp", "crates/gc-vst3", "src-tauri"]
 
 [profile.release]
 opt-level = 3

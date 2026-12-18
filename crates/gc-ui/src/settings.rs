@@ -141,6 +141,7 @@ impl Panel {
         self.tab.replace(tab.into());
         self.nav.set_text_content(None);
         for (id, name) in TABS {
+            if crate::host::in_plugin() && !matches!(id, "audio" | "appearance" | "tuner" | "language") { continue; }
             let b = child(
                 &self.nav,
                 "button",
@@ -243,7 +244,7 @@ impl Panel {
                     s["tunerMute"] == true,
                     false,
                 );
-                child(p, "h3", "", "Темп и метроном");
+                child(p, "h3", "", if crate::host::in_plugin() { "Темп" } else { "Темп и метроном" });
                 check(
                     &row(
                         p,
@@ -255,6 +256,10 @@ impl Panel {
                     s["presetTempo"] != false,
                     true,
                 );
+                if crate::host::in_plugin() {
+                    child(p, "p", "muted", "DAW SYNC берёт темп проекта. Для ручного темпа выключите DAW SYNC и используйте BPM или TAP внизу.");
+                    return Ok(());
+                }
                 number(
                     &row(p, "Темп", "BPM, также Tap в нижней панели"),
                     "bpm",
@@ -294,7 +299,71 @@ impl Panel {
         }
         Ok(())
     }
+    async fn measure_input(&self, start: &Element) -> Result<(), JsValue> {
+        let Some(status) = self.body.query_selector("#input-reading")? else { return Ok(()) };
+        let Some(apply) = self.body.query_selector("#apply-input")? else { return Ok(()) };
+        set(&apply, "hidden", &true.into());
+        // Give up only when the stream stops delivering samples, so a device that
+        // runs slower than real time can still finish its six seconds.
+        let began = crate::host::now();
+        let mut progress_at = began;
+        let mut samples_left = i64::MAX;
+        let mut first = true;
+        loop {
+            if !start.is_connected() { return Ok(()) }
+            let report: Value = read(command("engine_input_level", &js(&json!({"start":first}))?).await?)?;
+            first = false;
+            let now = crate::host::now();
+            let remaining = i(&report, "left", -1);
+            if remaining >= 0 && remaining < samples_left {
+                samples_left = remaining;
+                progress_at = now;
+            }
+            let flowing = now - progress_at < 3000. && now - began < 60000.;
+            let msg = match text(&report, "state") {
+                "listening" if flowing => {
+                    let left = i(&report, "seconds", 0).to_string();
+                    status.set_text_content(Some(&crate::i18n::message("Измерение · {} с", &[&left])));
+                    sleep(250.).await?;
+                    continue;
+                }
+                "ready" => {
+                    let gain = report["gain"].as_f64().unwrap();
+                    let peak = report["peak"].as_f64().unwrap();
+                    set(&apply, "gcGain", &gain.into());
+                    set(&apply, "hidden", &false.into());
+                    crate::i18n::message("Пик {} dBFS · INPUT {} дБ", &[&format!("{peak:.1}"), &format!("{gain:+.1}")])
+                }
+                "hot" => crate::i18n::text("Слишком громко. Снизьте уровень источника и повторите.").into(),
+                "quiet" => crate::i18n::text("Слабый сигнал. Проверьте источник и повторите.").into(),
+                _ if crate::host::in_plugin() => crate::i18n::text("Нет сигнала от DAW. Включите воспроизведение или мониторинг дорожки и повторите.").into(),
+                _ => crate::i18n::text("Нет потока. Проверьте аудиоустройство.").into(),
+            };
+            status.set_text_content(Some(&msg));
+            return Ok(());
+        }
+    }
+    fn input_controls(p: &Element, r: &Element, help: &str) {
+        let wrap = child(r, "div", "row", "");
+        style(&wrap, "flex-wrap", "nowrap");
+        style(&wrap, "width", "100%");
+        child(&child(&wrap, "div", "set-meter", ""), "i", "", "");
+        let calibration = row(p, "Настройка INPUT", help);
+        let controls = child(&calibration, "div", "row", "");
+        button(&controls, "measure-input", "measure-input", "Измерить", false);
+        let apply = button(&controls, "apply-input", "apply-input", "Применить INPUT", false);
+        set(&apply, "hidden", &true.into());
+        let reading = child(&calibration, "div", "small", "");
+        reading.set_id("input-reading");
+        attr(&reading, "role", "status");
+    }
     async fn audio(&self, p: &Element, s: &Value) -> Result<(), JsValue> {
+        if crate::host::in_plugin() {
+            child(p, "h3", "", "Вход VST3");
+            let r = row(p, "Сигнал дорожки до INPUT", "Аудиоинтерфейс и мониторинг настраиваются в DAW. Для стерео учитывается более громкий канал.");
+            Self::input_controls(p, &r, "Запустите DI или играйте 6 секунд. Целевой пик −12 dBFS. Примените предложенное усиление вручную.");
+            return Ok(());
+        }
         let engine = get(&self.app, "engine");
         let status: Value = read(call(&engine, "refreshStatus", &[]).await?)?;
         let dev: Value = read(call(&engine, "devices", &[]).await?)?;
@@ -322,6 +391,31 @@ impl Panel {
                 crate::i18n::message("Выход {} мс", &[&delay("out_ms")])
             },
         );
+        let system_driver = text(&dev, "driver");
+        let selected = text(s, "asioDriver");
+        let asio = !selected.is_empty();
+        if system_driver == "WASAPI" || asio {
+            let mut options = vec![(String::new(), system_driver.to_owned())];
+            for name in list(&dev["asioDrivers"]).iter().filter_map(Value::as_str) {
+                options.push((name.to_owned(), format!("ASIO · {name}")));
+            }
+            if asio && !options.iter().any(|(id, _)| id == selected) {
+                options.push((selected.to_owned(), crate::i18n::message("ASIO · {} (недоступен)", &[selected])));
+            }
+            let help = if options.len() == 1 {
+                "Драйверы ASIO не найдены. Установите драйвер интерфейса и откройте настройки заново."
+            } else {
+                "ASIO использует один драйвер для входа и выхода. Для Apollo выберите Universal Audio."
+            };
+            select(&row(p, "Аудиодрайвер", help), "asioDriver", "set-audio-driver", options, selected);
+            if asio {
+                let retry = row(p, "Подключение ASIO", "Если устройство занято, закройте другую аудиопрограмму и повторите.");
+                button(&retry, "reconnect", "set-reconnect", "Подключиться заново", false);
+                if !text(&status, "outputError").is_empty() {
+                    button(&retry, "reset-route", "set-reset-route", "Сбросить каналы", false);
+                }
+            }
+        }
         child(p, "h3", "", "Источник");
         let seg = child(&row(p, "Что подаётся на вход", ""), "div", "seg", "");
         button(
@@ -350,51 +444,69 @@ impl Panel {
             v
         };
         child(p, "h3", "", "Вход");
-        select(
-            &row(p, "Устройство входа", ""),
-            "inputDevice",
-            "set-input-device",
-            devices("inputs", "defaultInput"),
-            s["inputDevice"].as_str().unwrap_or("default"),
-        );
+        let driver = if asio { "ASIO" } else { system_driver };
+        let route = if asio && !text(&status, "outputError").is_empty() {
+            crate::i18n::text(text(&status, "outputError")).to_owned()
+        } else if status["live"] == true {
+            crate::i18n::message("{} · {} · вход {}", &[driver, text(&status, "input"), &(i(&status, "channel", 0) + 1).to_string()])
+        } else {
+            format!("{driver} · DI")
+        };
+        child(&row(p, "Активный вход", ""), "span", "mono", &route).set_id("active-input");
+        if !asio {
+            select(
+                &row(p, "Устройство входа", ""),
+                "inputDevice",
+                "set-input-device",
+                devices("inputs", "defaultInput"),
+                s["inputDevice"].as_str().unwrap_or("default"),
+            );
+        }
         let live_info = get(&engine, "liveInfo");
-        let count = num(&live_info, "channels", 1.) as i64;
-        let hint = if live_info.is_object() {
+        let count = if asio { i(&status, "inChannels", 0) } else { num(&live_info, "channels", 1.) as i64 };
+        let hint = if live_info.is_object() || asio {
             crate::i18n::message("Устройство отдаёт каналов: {}", &[&count.to_string()])
         } else {
             "Список каналов появится после включения живого входа".into()
         };
         select(
             &row(p, "Канал интерфейса", &hint),
-            "inputChannel",
+            if asio { "asioChannel" } else { "inputChannel" },
             "set-input-channel",
             (0..count)
                 .map(|n| {
                     (
                         n.to_string(),
-                        crate::i18n::message("Вход {}", &[&(n + 1).to_string()]),
+                        match status["inputNames"][n as usize].as_str() {
+                            Some(name) if !name.is_empty() => format!("{} · {name}", n + 1),
+                            _ => crate::i18n::message("Вход {}", &[&(n + 1).to_string()]),
+                        },
                     )
                 })
                 .collect(),
-            &i(s, "inputChannel", 0).to_string(),
+            &i(&status, "channel", i(s, "inputChannel", 0)).to_string(),
         );
         let r = if live {
             row(p,"Сигнал интерфейса (до INPUT)","Если краснеет, уменьшите Gain на самом аудиоинтерфейсе. Ручка INPUT сверху только подаёт уровень в усилитель и не спасает от перегруза входа")
         } else {
             row(p,"Уровень DI-записи","Уровень самой DI-записи. Громкость, с которой она идёт в усилитель, задаёт ручка INPUT сверху")
         };
-        let wrap = child(&r, "div", "row", "");
-        style(&wrap, "flex-wrap", "nowrap");
-        style(&wrap, "width", "100%");
-        child(&child(&wrap, "div", "set-meter", ""), "i", "", "");
+        let help = if live {
+            "Играйте с обычной атакой 6 секунд. Целевой пик −12 dBFS."
+        } else {
+            "Запустите DI перед измерением. Целевой пик −12 dBFS."
+        };
+        Self::input_controls(p, &r, help);
         child(p, "h3", "", "Выход");
-        select(
-            &row(p, "Устройство выхода", ""),
-            "outputDevice",
-            "set-output-device",
-            devices("outputs", "defaultOutput"),
-            s["outputDevice"].as_str().unwrap_or("default"),
-        );
+        if !asio {
+            select(
+                &row(p, "Устройство выхода", ""),
+                "outputDevice",
+                "set-output-device",
+                devices("outputs", "defaultOutput"),
+                s["outputDevice"].as_str().unwrap_or("default"),
+            );
+        }
         let active_output = text(&status, "output");
         let fault = text(&status, "outputError");
         let out_channels = i(&status, "outChannels", 0);
@@ -415,18 +527,17 @@ impl Panel {
         let ch = out_channels.max(1);
         select(
             &row(p, "Каналы выхода", ""),
-            "outputPair",
-            "",
+            if asio { "asioPair" } else { "outputPair" },
+            "set-output-pair",
             (0..(ch + 1) / 2)
                 .map(|n| {
-                    (
-                        n.to_string(),
-                        if n * 2 + 2 > ch {
-                            (n * 2 + 1).to_string()
-                        } else {
-                            format!("{} / {}", n * 2 + 1, n * 2 + 2)
-                        },
-                    )
+                    let names = (n * 2..(n * 2 + 2).min(ch)).map(|k| {
+                        match status["outputNames"][k as usize].as_str() {
+                            Some(name) if !name.is_empty() => format!("{} · {name}", k + 1),
+                            _ => (k + 1).to_string(),
+                        }
+                    }).collect::<Vec<_>>().join(" / ");
+                    (n.to_string(), names)
                 })
                 .collect(),
             &i(&status, "outputPair", i(s, "outputPair", 0)).to_string(),
@@ -449,6 +560,14 @@ impl Panel {
             false,
         );
         child(p, "h3", "", "Движок");
+        if asio {
+            if sr > 0. {
+                let buffer = i(&status, "buffer", 0);
+                let detail = crate::i18n::message("{} кГц · {} сэмплов", &[&(sr / 1000.).to_string(), &buffer.to_string()]);
+                child(&row(p, "ASIO", "Частоту и буфер задаёт драйвер. После изменения нажмите «Подключиться заново»."), "span", "mono", &detail).set_id("asio-clock");
+            }
+            return Ok(());
+        }
         let mut rates = list(&status["sampleRates"])
             .iter()
             .filter_map(Value::as_f64)
@@ -790,6 +909,33 @@ impl Panel {
             };
             match b.get_attribute("data-cmd").as_deref() {
                 Some("close") => close_settings(),
+                Some(cmd @ ("reconnect" | "reset-route")) => {
+                    if cmd == "reset-route" {
+                        save_settings(self.app.clone(), js(&json!({"asioChannel":0,"asioPair":0}))?).await?;
+                    }
+                    apply_audio(self.app.clone()).await?;
+                    invoke(&self.app, "renderFooter", &[])?;
+                    if *self.tab.borrow() == tab { self.go(&tab); }
+                }
+                Some("measure-input") => {
+                    set(&b, "disabled", &true.into());
+                    let result = self.measure_input(&b).await;
+                    set(&b, "disabled", &false.into());
+                    if crate::host::in_plugin() && b.is_connected() {
+                        command("engine_cancel_input_level", &JsValue::UNDEFINED).await?;
+                    }
+                    result?;
+                }
+                Some("apply-input") => {
+                    if let Some(gain) = get(&b, "gcGain").as_f64() {
+                        crate::store::edit(&self.app, "Настройка INPUT", None, |rig| {
+                            rig["input"]["gain"] = json!(gain);
+                        })?;
+                        crate::transport::render_io()?;
+                        set(&b, "hidden", &true.into());
+                        self.toast("Уровень INPUT применён");
+                    }
+                }
                 Some("tone") => {
                     if let Err(error) = call(&engine, "testTone", &[]).await {
                         let message = get(&error, "message").as_string().or_else(|| error.as_string());
@@ -919,6 +1065,14 @@ impl Panel {
             "mcpEnabled" | "showAgentPanel" | "presetTempo" | "midiPC" | "tunerMute" => {
                 patch[&key] = json!(get(&el, "checked").is_truthy())
             }
+            "asioDriver" => {
+                if !value.is_empty() && value != text(&s, "lastAsioDriver") {
+                    patch["asioChannel"] = json!(0);
+                    patch["asioPair"] = json!(0);
+                    patch["lastAsioDriver"] = json!(value);
+                }
+                patch[&key] = json!(value);
+            }
             "inputDevice" => {
                 patch[&key] = json!(value);
                 patch["inputMode"] = json!("live");
@@ -927,7 +1081,7 @@ impl Panel {
                 patch[&key] = json!(value);
                 patch["outputPair"] = json!(0);
             }
-            "inputChannel" | "outputPair" | "bufferSize" | "sampleRate" | "tunerRef" | "bpm"
+            "inputChannel" | "outputPair" | "asioChannel" | "asioPair" | "bufferSize" | "sampleRate" | "tunerRef" | "bpm"
             | "metronomeLevel" => {
                 let n = value.parse::<f64>().unwrap_or(match key.as_str() {
                     "bpm" => 120.,

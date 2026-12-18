@@ -3,12 +3,11 @@ use crate::{
     desktop::*,
     dom::*,
     editor::{attr, knob_for, on},
-    host::{command, now, resolved},
+    host::now,
     js,
     preferences::{apply_audio, save_settings},
     store,
 };
-use js_sys::Array;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use wasm_bindgen::{prelude::*, JsCast};
@@ -182,13 +181,6 @@ pub fn render_io() -> Result<(), JsValue> {
     )?;
     meter(&output, "meter-out")
 }
-fn option(el: &Element, v: &str, label: &str, active: bool) {
-    let o = child(el, "option", "", label);
-    attr(&o, "value", v);
-    if active {
-        attr(&o, "selected", "");
-    }
-}
 fn metro(engine: &JsValue, on: bool, settings: &JsValue) -> Result<(), JsValue> {
     invoke(
         engine,
@@ -201,7 +193,7 @@ fn metro(engine: &JsValue, on: bool, settings: &JsValue) -> Result<(), JsValue> 
     )
     .map(drop)
 }
-async fn tempo(bpm: f64) -> Result<(), JsValue> {
+pub(crate) async fn tempo(bpm: f64) -> Result<(), JsValue> {
     let app = app();
     let s = save_settings(app.clone(), js(&json!({"bpm":bpm}))?).await?;
     let engine = get(&app, "engine");
@@ -213,37 +205,6 @@ async fn tempo(bpm: f64) -> Result<(), JsValue> {
     }
     Ok(())
 }
-async fn select_di(v: String) -> Result<(), JsValue> {
-    let a = app();
-    let engine = get(&a, "engine");
-    let files = Array::from(&get(&a, "diList"));
-    if v == "__file" {
-        let f=command("file_open",&js(&json!({"title":crate::i18n::text("DI-запись"),"filters":[{"name":"Audio","extensions":["wav","mp3","flac","ogg","m4a"]}]}))?).await?;
-        if let Some(file) = f.as_string() {
-            resolved(invoke(&engine, "loadDIPath", &[file.clone().into()])?).await?;
-            get(&a, "diList").unchecked_into::<Array>().push(&js(
-                &json!({"name":file.rsplit(['/',char::from(92)]).next(),"url":null,"file":file}),
-            )?);
-            invoke(&engine, "playDI", &[])?;
-        }
-    } else if let Ok(i) = v.parse::<u32>() {
-        let d = files.get(i);
-        if d.is_object() {
-            if get(&d, "file").is_truthy() {
-                resolved(invoke(&engine, "loadDIPath", &[get(&d, "file")])?).await?;
-            } else {
-                resolved(invoke(
-                    &engine,
-                    "loadDI",
-                    &[get(&d, "url"), get(&d, "name")],
-                )?)
-                .await?;
-            }
-            invoke(&engine, "playDI", &[])?;
-        }
-    }
-    render_footer()
-}
 pub fn render_footer() -> Result<(), JsValue> {
     let a = app();
     let f = element("footer")?;
@@ -251,75 +212,66 @@ pub fn render_footer() -> Result<(), JsValue> {
     let engine = get(&a, "engine");
     let st = get(&a, "settings");
     let live = get(&engine, "liveNode").is_truthy();
-    let switch = child(&f, "div", "src-switch", "");
-    attr(&switch, "title", "Источник сигнала");
-    for (mode, id, label) in [("live", "src-guitar", "ГИТАРА"), ("di", "src-di", "DI")] {
-        let b = id_button(
-            &switch,
-            id,
-            if live == (mode == "live") { "on" } else { "" },
-            "",
-            label,
-        );
-        listen(&b, "click", move |_| {
-            task(async move {
-                let a = app();
-                save_settings(a.clone(), js(&json!({"inputMode":mode}))?).await?;
-                if mode == "live" {
-                    apply_audio(a).await?;
-                    render_footer()
-                } else {
-                    invoke(&get(&a, "engine"), "stopLive", &[])?;
-                    call("toggleDI", &[true.into()]).map(drop)
-                }
-            })
-        });
-    }
-    if live {
-        let b = id_button(&f, "btn-input", "src-live", "Вход: настройки аудио", "");
-        child(&b, "i", "live-dot", "");
-        let info = get(&engine, "liveInfo");
-        let label = string(&info, "label");
-        let label = if label.is_empty() {
-            crate::i18n::text("аудиоинтерфейс").to_owned()
-        } else {
-            label.chars().take(28).collect()
-        };
-        let channel = (num(&info, "channel", 0.) + 1.).to_string();
-        b.append_child(&doc().create_text_node(&crate::i18n::message(
-            "Гитара · {} · вход {}",
-            &[&label, &channel],
-        )))?;
-        on(&b, "click", &a, |a, _| {
-            crate::settings::open_settings(a.clone(), Some("audio".into()))
-        });
+    let plugin = crate::host::in_plugin();
+    if plugin {
+        child(&f, "span", "gc-track", "VST3");
+        id_button(&f, "rack-bypass", "fbtn", "Bypass", "BYPASS");
     } else {
-        let d = child(&f, "div", "di-player", "");
-        let playing = get(&engine, "diPlaying").is_truthy();
-        let b = id_button(
-            &d,
-            "btn-play",
-            if playing { "play on" } else { "play" },
-            "Пробел",
-            if playing { "■" } else { "▶" },
-        );
-        on(&b, "click", &a, |a, _| invoke(a, "toggleDI", &[]).map(drop));
-        child(&d, "span", "di-label", "DI");
-        let sel = child(&d, "select", "", "");
-        sel.set_id("di-select");
-        for (i, v) in Array::from(&get(&a, "diList")).iter().enumerate() {
-            let name = string(&v, "name");
-            option(
-                &sel,
-                &i.to_string(),
-                &name,
-                name == string(&engine, "diName"),
+        let switch = child(&f, "div", "src-switch", "");
+        attr(&switch, "title", "Источник сигнала");
+        for (mode, id, label) in [("live", "src-guitar", "ГИТАРА"), ("di", "src-di", "DI")] {
+            let b = id_button(
+                &switch,
+                id,
+                if live == (mode == "live") { "on" } else { "" },
+                "",
+                label,
             );
+            listen(&b, "click", move |_| {
+                task(async move {
+                    let a = app();
+                    save_settings(a.clone(), js(&json!({"inputMode":mode}))?).await?;
+                    if mode == "live" {
+                        apply_audio(a).await?;
+                        render_footer()
+                    } else {
+                        invoke(&get(&a, "engine"), "stopLive", &[])?;
+                        call("toggleDI", &[true.into()]).map(drop)
+                    }
+                })
+            });
         }
-        option(&sel, "__file", "Свой файл…", false);
-        listen(&sel, "change", |e| {
-            task(select_di(string(&e.current_target().unwrap(), "value")))
-        });
+        if live {
+            let b = id_button(&f, "btn-input", "src-live", "Вход: настройки аудио", "");
+            child(&b, "i", "live-dot", "");
+            let info = get(&engine, "liveInfo");
+            let label = string(&info, "label");
+            let label = if label.is_empty() {
+                crate::i18n::text("аудиоинтерфейс").to_owned()
+            } else {
+                label.chars().take(28).collect()
+            };
+            let channel = (num(&info, "channel", 0.) + 1.).to_string();
+            b.append_child(&doc().create_text_node(&crate::i18n::message(
+                "Гитара · {} · вход {}",
+                &[&label, &channel],
+            )))?;
+            on(&b, "click", &a, |a, _| {
+                crate::settings::open_settings(a.clone(), Some("audio".into()))
+            });
+        } else {
+            let d = child(&f, "div", "di-player", "");
+            let playing = get(&engine, "diPlaying").is_truthy();
+            let b = id_button(
+                &d,
+                "btn-play",
+                if playing { "play on" } else { "play" },
+                "Пробел",
+                if playing { "■" } else { "▶" },
+            );
+            on(&b, "click", &a, |a, _| invoke(a, "toggleDI", &[]).map(drop));
+            crate::di::controls(&d);
+        }
     }
     child(&f, "div", "sep", "");
     let tuner = get(&a, "tuner");
@@ -361,37 +313,43 @@ pub fn render_footer() -> Result<(), JsValue> {
                 .clamp(30., 300.),
         ))
     });
-    let on_metro = get(&engine, "metronome").is_truthy();
-    let b = id_button(
-        &f,
-        "btn-metronome",
-        if on_metro { "fbtn on" } else { "fbtn" },
-        "",
-        "МЕТРОНОМ",
-    );
-    on(&b, "click", &a, |a, _| {
-        let e = get(a, "engine");
-        metro(&e, !get(&e, "metronome").is_truthy(), &get(a, "settings"))?;
-        render_footer()
-    });
-    child(&f, "div", "grow", "");
-    let b = id_button(
-        &f,
-        "btn-latency",
-        "lat",
-        "Оценка задержки. Открыть настройки аудио",
-        &crate::i18n::message(
-            "{} кГц · ≈{} мс",
-            &[
-                &((num(&get(&engine, "ctx"), "sampleRate", 48000.) / 100.).round() / 10.)
-                    .to_string(),
-                &format!("{:.0}", num(&engine, "latencyMs", 0.)),
-            ],
-        ),
-    );
-    on(&b, "click", &a, |a, _| {
-        crate::settings::open_settings(a.clone(), None)
-    });
+    if plugin {
+        id_button(&f, "rack-sync", "fbtn", "DAW tempo", "DAW SYNC");
+        child(&f, "div", "grow", "");
+        child(&f, "span", "gc-rate", "").set_id("rack-rate");
+    } else {
+        let on_metro = get(&engine, "metronome").is_truthy();
+        let b = id_button(
+            &f,
+            "btn-metronome",
+            if on_metro { "fbtn on" } else { "fbtn" },
+            "",
+            "МЕТРОНОМ",
+        );
+        on(&b, "click", &a, |a, _| {
+            let e = get(a, "engine");
+            metro(&e, !get(&e, "metronome").is_truthy(), &get(a, "settings"))?;
+            render_footer()
+        });
+        child(&f, "div", "grow", "");
+        let b = id_button(
+            &f,
+            "btn-latency",
+            "lat",
+            "Оценка задержки. Открыть настройки аудио",
+            &crate::i18n::message(
+                "{} кГц · ≈{} мс",
+                &[
+                    &((num(&get(&engine, "ctx"), "sampleRate", 48000.) / 100.).round() / 10.)
+                        .to_string(),
+                    &format!("{:.0}", num(&engine, "latencyMs", 0.)),
+                ],
+            ),
+        );
+        on(&b, "click", &a, |a, _| {
+            crate::settings::open_settings(a.clone(), None)
+        });
+    }
     child(&f, "div", "sep", "");
     on(
         &id_button(&f, "btn-settings", "fbtn", "", "⚙ НАСТРОЙКИ"),

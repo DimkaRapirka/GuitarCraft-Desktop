@@ -82,6 +82,7 @@ fn amp(app: &JsValue, root: &Element, s: &Value) -> Result<(), JsValue> {
         crate::editor::report(crate::skins::render_mini(a, w, 620.).await);
     });
     let name = format!("{} · {}", crate::i18n::text("Усилитель"), text(&EQUIPMENT["channels"][&ch], "name"));
+    crate::skins::voice_switch(app, &gear, &s["amp"]);
     plate(app, &gear, "amp", &name, s["amp"]["on"] != false);
     Ok(())
 }

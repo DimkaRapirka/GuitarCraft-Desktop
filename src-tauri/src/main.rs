@@ -96,6 +96,7 @@ fn catalog_discover(s: S, source: String) -> R<Vec<Value>> {
 #[tauri::command] fn engine_user_pedals(s: S, defs: Vec<Value>) { s.engine.set_user_pedals(defs); }
 #[tauri::command] fn engine_mute(s: S, on: bool) { s.engine.mute(on); }
 #[tauri::command] fn engine_meters(s: S) -> Value { s.engine.meters() }
+#[tauri::command] fn engine_input_level(s: S, start: bool) -> Value { s.engine.input_level(start) }
 #[tauri::command] fn engine_spectrum(s: S, n: Option<usize>) -> Vec<f32> { s.engine.spectrum(n.unwrap_or(8192).next_power_of_two().min(32768)) }
 #[tauri::command] async fn engine_analyze(s: S<'_>, seconds: f32) -> R<Value> { let e = s.engine.clone(); tauri::async_runtime::spawn_blocking(move || e.analyze(seconds)).await.map_err(|e| e.to_string()) }
 #[tauri::command] fn engine_tuner(s: S, a4: Option<f32>) -> Value { s.engine.tuner(a4.unwrap_or(440.0)) }
@@ -108,6 +109,7 @@ fn catalog_discover(s: S, source: String) -> R<Vec<Value>> {
     json!({ "engine": "rust", "sr": i.sample_rate, "buffer": i.buffer,
         "base_ms": capture_ms + queue_ms, "capture_ms": capture_ms, "queue_ms": queue_ms, "out_ms": out_ms,
         "output": i.output, "input": i.input, "outChannels": i.out_channels, "inChannels": i.in_channels, "channel": i.channel, "sampleRates": i.sample_rates,
+        "inputNames": i.input_names, "outputNames": i.output_names,
         "outputPair": i.output_pair, "outputError": output_error, "outputDefaultBuffer": i.output_default_buffer,
         "live": e.shared.live.load(Relaxed), "di": *e.di_name.lock(), "diPlaying": e.shared.di_playing.load(Relaxed), "meters": e.meters() })
 }
@@ -165,12 +167,21 @@ fn main() {
             }
             Ok(())
         })
-        .on_window_event(|w, ev| { if let tauri::WindowEvent::Destroyed = ev { let st = w.state::<AppState>(); let file = st.dirs.control_file(); if std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["pid"].as_u64()) == Some(std::process::id() as u64) { let _ = std::fs::remove_file(file); } } })
+        .on_window_event(|w, ev| {
+            if w.label() == "main" && matches!(ev, tauri::WindowEvent::Destroyed) {
+                let st = w.state::<AppState>();
+                st.engine.shutdown();
+                let file = st.dirs.control_file();
+                if std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["pid"].as_u64()) == Some(std::process::id() as u64) {
+                    let _ = std::fs::remove_file(file);
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             updates::check_update, updates::install_update,
             fs_dirs, presets_list, presets_save, presets_delete, settings_load, settings_save, read_text, import_to, backgrounds_list, background_import, list_files, write_json, reveal, clipboard_write,
             catalog_discover, plugins_scan, file_open, app_relaunch, app_info, rpc_response,
-            engine_configure, engine_devices, engine_set_rig, engine_user_pedals, engine_mute, engine_meters, engine_spectrum, engine_analyze, engine_tuner, engine_status,
+            engine_configure, engine_devices, engine_set_rig, engine_user_pedals, engine_mute, engine_meters, engine_input_level, engine_spectrum, engine_analyze, engine_tuner, engine_status,
             engine_di_bytes, engine_di_path, engine_di_play, engine_test_tone, engine_metronome, engine_eq_curve, record_start, record_stop
         ])
         .run(tauri::generate_context!())

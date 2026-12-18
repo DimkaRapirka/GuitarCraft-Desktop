@@ -7,6 +7,12 @@ use serde_json::Value;
 
 /// Every block in the chain (core blocks and pedals) implements this.
 pub trait Processor: Send {
+    /// Clear signal history on a host transport restart, retaining parameters and allocations.
+    fn reset(&mut self);
+    /// Direct automation paths for controls shared with plug-in hosts.
+    fn amp_controls(&mut self, _channel: &str, _knobs: [f32; 7], _alternate: bool) {}
+    fn mic_blend(&mut self, _mix: f32) {}
+    fn cab_controls(&mut self, _setup: &crate::room::CabSetup) {}
     /// Apply parameters. `v` is the block's own JSON: a pedal's `params`, or `rig.amp`, `rig.cab`, `rig.eq`, …
     fn set(&mut self, v: &Value);
     fn process(&mut self, buf: &mut [f32]);
@@ -30,6 +36,7 @@ pub fn txt<'a>(v: &'a Value, k: &str, d: &'a str) -> &'a str { v.get(k).and_then
 /// Dry/wet with smoothing; `keep_dry` keeps the dry path at unity (delays, reverbs).
 pub struct Mix { dry: Smooth, wet: Smooth }
 impl Mix {
+    pub fn reset(&mut self) { self.dry.reset(); self.wet.reset(); }
     pub fn new(sr: f32) -> Self { Self { dry: Smooth::new(1.0, sr, 0.02), wet: Smooth::new(0.0, sr, 0.02) } }
     pub fn set(&mut self, m: f32, keep_dry: bool) {
         if keep_dry { self.dry.set(1.0); self.wet.set(m); } else { self.dry.set((m * std::f32::consts::FRAC_PI_2).cos()); self.wet.set((m * std::f32::consts::FRAC_PI_2).sin()); }
@@ -46,11 +53,15 @@ pub const CHANNELS: [Channel; 4] = [
     Channel { id: "lead", name: "Lead", stages: [(18.0, 2.2, Curve::Asym), (8.0, 1.8, Curve::Tube), (4.0, 1.4, Curve::Soft)], hp: 110.0, lp: 6000.0, mid: 900.0, bright: 0.0, out: 0.48 },
 ];
 
-pub struct Amp {
+#[path = "high_gain.rs"]
+mod high_gain;
+pub use high_gain::Amp;
+
+struct Classic {
     hp: Biquad, bright: Biquad, g: [Smooth; 3], ws: [Shaper; 3], cpl: [Biquad; 3], lp: [Biquad; 3], norm: [Smooth; 3],
     bass: Biquad, mid: Biquad, treble: Biquad, power_drive: Smooth, power: Shaper, presence: Biquad, resonance: Biquad, level: Smooth,
 }
-impl Amp {
+impl Classic {
     pub fn new(sr: f32) -> Self {
         let bq = |k, f, q, g| Biquad::new(sr, k, f, q, g);
         let sm = |v| Smooth::new(v, sr, 0.02);
@@ -64,14 +75,10 @@ impl Amp {
             power_drive: sm(1.0), power: Shaper::new(Curve::Tube, 0.6), presence: bq(Kind::Highshelf, 4500.0, 0.7, 0.0), resonance: bq(Kind::Peaking, 95.0, 1.2, 2.0), level: sm(1.0),
         }
     }
-}
-impl Processor for Amp {
-    /// `v` = rig.amp: { channel, channels: { clean: {gain, bass, …}, … } }
-    fn set(&mut self, v: &Value) {
-        let ch_id = txt(v, "channel", "crunch");
+    /// Normalized controls in panel order. Hosts can automate these without allocating JSON.
+    pub fn set_controls(&mut self, ch_id: &str, values: [f32; 7]) {
         let c = CHANNELS.iter().find(|c| c.id == ch_id).unwrap_or(&CHANNELS[1]);
-        let k = v.get("channels").and_then(|x| x.get(ch_id)).cloned().unwrap_or(Value::Null);
-        let gn = num(&k, "gain", 0.5);
+        let [gn, bass, mid, treble, presence, depth, m] = values;
         self.hp.set_freq(c.hp);
         self.bright.set_gain(c.bright * (1.0 - gn * 0.6));
         for i in 0..3 {
@@ -82,23 +89,29 @@ impl Processor for Amp {
             self.norm[i].set(1.0 / drive.sqrt() * 0.95);
         }
         self.cpl[0].set_freq(match ch_id { "rhythm" => 160.0, "lead" => 120.0, _ => 40.0 });
-        self.bass.set_gain((num(&k, "bass", 0.5) - 0.5) * 24.0);
-        self.mid.set(c.mid, 0.8, (num(&k, "mid", 0.5) - 0.5) * 20.0);
-        self.treble.set_gain((num(&k, "treble", 0.5) - 0.5) * 20.0);
-        self.presence.set_gain((num(&k, "presence", 0.5) - 0.5) * 14.0);
-        let m = num(&k, "master", 0.5);
+        self.bass.set_gain((bass - 0.5) * 24.0);
+        self.mid.set(c.mid, 0.8, (mid - 0.5) * 20.0);
+        self.treble.set_gain((treble - 0.5) * 20.0);
+        self.presence.set_gain((presence - 0.5) * 14.0);
+        // Power-stage resonance. Center preserves the original 95 Hz, +2 dB response.
+        let depth = depth.clamp(0., 1.);
+        self.resonance.set_gain(lerp(-4.0, 8.0, depth));
         self.power_drive.set(lerp(0.3, 1.6, m));
         self.level.set(c.out * lerp(0.5, 1.15, m) / lerp(0.3, 1.6, m) * 1.2);
     }
-    fn process(&mut self, buf: &mut [f32]) {
-        for s in buf.iter_mut() {
-            let mut x = self.bright.tick(self.hp.tick(*s));
-            for i in 0..3 { x = self.ws[i].tick(x * self.g[i].next()); x = self.lp[i].tick(self.cpl[i].tick(x)) * self.norm[i].next(); }
-            x = self.treble.tick(self.mid.tick(self.bass.tick(x)));
-            x = self.power.tick(x * self.power_drive.next());
-            x = self.resonance.tick(self.presence.tick(x));
-            *s = x * self.level.next();
-        }
+}
+impl Classic {
+    fn reset(&mut self) { self.hp.reset(); self.bright.reset(); self.bass.reset(); self.mid.reset(); self.treble.reset(); self.power_drive.reset(); self.power.reset(); self.presence.reset(); self.resonance.reset(); self.level.reset();
+        for i in 0..3 { self.ws[i].reset(); self.cpl[i].reset(); self.lp[i].reset(); self.g[i].reset(); self.norm[i].reset(); }
+    }
+    #[inline]
+    fn tick(&mut self, sample: f32) -> f32 {
+        let mut x = self.bright.tick(self.hp.tick(sample));
+        for i in 0..3 { x = self.ws[i].tick(x * self.g[i].next()); x = self.lp[i].tick(self.cpl[i].tick(x)) * self.norm[i].next(); }
+        x = self.treble.tick(self.mid.tick(self.bass.tick(x)));
+        x = self.power.tick(x * self.power_drive.next());
+        x = self.resonance.tick(self.presence.tick(x));
+        x * self.level.next()
     }
 }
 
@@ -115,8 +128,15 @@ impl Cab {
 }
 fn balance(p: f32) -> (f32, f32) { ((1.0 - p).min(1.0), (1.0 + p).min(1.0)) }
 impl Processor for Cab {
+    fn reset(&mut self) { self.level.reset(); for g in &mut self.g { g.reset(); } for c in self.conv.iter_mut().flatten() { c.reset(); } }
+    fn mic_blend(&mut self, mix: f32) {
+        self.g[0].set(1.0 - mix);
+        self.g[1].set(mix);
+    }
     fn set(&mut self, v: &Value) {
-        let s = crate::room::cab_setup(v);
+        self.cab_controls(&crate::room::cab_setup(v));
+    }
+    fn cab_controls(&mut self, s: &crate::room::CabSetup) {
         let heard = |id: &str, on: bool| on && s.solo.as_deref().map_or(true, |x| x == id);
         for (k, (m, id)) in s.mics.iter().zip(["a", "b"]).enumerate() {
             let g = if heard(id, m.on) { db_to_gain(m.level_db) } else { 0.0 };
@@ -176,6 +196,7 @@ impl Eq {
     pub fn response_db(&self, freq: f32) -> f32 { self.f.iter().map(|b| b.magnitude_db(freq)).sum() }
 }
 impl Processor for Eq {
+    fn reset(&mut self) {  for f in &mut self.f { f.reset(); } }
     fn set(&mut self, v: &Value) {
         let lc = num(v, "lowcut", 20.0); self.f[0].set_freq(lc); self.f[1].set_freq(lc);
         for (i, k) in ["low", "lowmid", "mid", "highmid", "high"].iter().enumerate() { self.f[2 + i].set_gain(num(v, k, 0.0)); }
@@ -194,6 +215,7 @@ impl DelayFx {
     }
 }
 impl Processor for DelayFx {
+    fn reset(&mut self) { self.line.reset(); self.fb.reset(); self.time.reset(); self.lp.reset(); self.hp.reset(); self.lfo.reset(); self.depth.reset(); self.mix.reset();  }
     fn set(&mut self, v: &Value) {
         self.time.set(num(v, "time", 380.0) / 1000.0 * self.sr);
         self.fb.set(num(v, "feedback", 0.35));
@@ -215,6 +237,7 @@ impl Processor for DelayFx {
 pub struct ReverbFx { conv: Option<Box<Convolver>>, hp: Biquad, mix: Mix }
 impl ReverbFx { pub fn new(sr: f32) -> Self { Self { conv: None, hp: Biquad::new(sr, Kind::Highpass, 200.0, 0.6, 0.0), mix: Mix::new(sr) } } }
 impl Processor for ReverbFx {
+    fn reset(&mut self) { self.hp.reset(); self.mix.reset(); if let Some(c) = &mut self.conv { c.reset(); } }
     fn set(&mut self, v: &Value) { self.hp.set_freq(num(v, "lowcut", 200.0)); self.mix.set(num(v, "mix", 0.2), true); }
     fn process(&mut self, buf: &mut [f32]) {
         for s in buf.iter_mut() {

@@ -45,6 +45,11 @@ impl Default for Session {
 }
 
 impl Session {
+    /// Host automation is playback data, so it must not create an undo step per frame.
+    pub fn follow_host(&mut self, rig: &Value) -> Result<(), String> {
+        self.rig = normalize(rig)?;
+        Ok(())
+    }
     pub fn rig(&self) -> &Value {
         &self.rig
     }
