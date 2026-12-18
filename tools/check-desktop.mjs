@@ -146,7 +146,7 @@ try {
     const inputGain = async () => (await call('state.raw')).input.gain;
     const before = await inputGain();
     await demo({click:'#measure-input'});
-    await until(() => dom('#measure-input:not([disabled])'), 12000);
+    await until(() => dom('#measure-input:not([disabled])'), 45000);
     const result = (await dom('#input-reading')).text;
     assert.match(result, /dBFS/);
     assert(await dom('#apply-input:not([hidden])'));
@@ -156,7 +156,7 @@ try {
     await call('di.stop');
     await until(async () => (await call('tuner.read')) === null, 3000);
     await demo({click:'#measure-input'});
-    await until(() => dom('#measure-input:not([disabled])'), 12000);
+    await until(() => dom('#measure-input:not([disabled])'), 45000);
     assert.match((await dom('#input-reading')).text, /Weak signal/);
     assert(await dom('#apply-input[hidden]'), 'Silence offered an input boost');
     await call('ui.closeModals');

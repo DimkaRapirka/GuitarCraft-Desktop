@@ -47,7 +47,7 @@ impl InputLevel {
             return json!({"state":"unavailable"});
         }
         if self.remaining != 0 {
-            return json!({"state":"listening","seconds":self.remaining.div_ceil(self.rate)});
+            return json!({"state":"listening","seconds":self.remaining.div_ceil(self.rate),"left":self.remaining});
         }
         if self.peak >= 0.99 {
             return json!({"state":"hot"});

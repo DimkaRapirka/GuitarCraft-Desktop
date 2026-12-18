@@ -303,14 +303,25 @@ impl Panel {
         let Some(status) = self.body.query_selector("#input-reading")? else { return Ok(()) };
         let Some(apply) = self.body.query_selector("#apply-input")? else { return Ok(()) };
         set(&apply, "hidden", &true.into());
-        let deadline = crate::host::now() + 8500.;
+        // Give up only when the stream stops delivering samples, so a device that
+        // runs slower than real time can still finish its six seconds.
+        let began = crate::host::now();
+        let mut progress_at = began;
+        let mut samples_left = i64::MAX;
         let mut first = true;
         loop {
             if !start.is_connected() { return Ok(()) }
             let report: Value = read(command("engine_input_level", &js(&json!({"start":first}))?).await?)?;
             first = false;
+            let now = crate::host::now();
+            let remaining = i(&report, "left", -1);
+            if remaining >= 0 && remaining < samples_left {
+                samples_left = remaining;
+                progress_at = now;
+            }
+            let flowing = now - progress_at < 3000. && now - began < 60000.;
             let msg = match text(&report, "state") {
-                "listening" if crate::host::now() < deadline => {
+                "listening" if flowing => {
                     let left = i(&report, "seconds", 0).to_string();
                     status.set_text_content(Some(&crate::i18n::message("Измерение · {} с", &[&left])));
                     sleep(250.).await?;

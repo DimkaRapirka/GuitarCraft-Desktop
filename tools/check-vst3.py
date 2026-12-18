@@ -9,8 +9,33 @@ from pedalboard import load_plugin
 bundle = str(Path(sys.argv[1]).resolve())
 
 
+def explain_windows_load_failure():
+    """Report why the module itself does not load, which a host scan hides."""
+    import ctypes
+    import os
+    binary = Path(bundle, "Contents", "x86_64-win", "GuitarCraft.vst3")
+    print("binary:", binary, binary.exists() and binary.stat().st_size)
+    os.add_dll_directory(str(binary.parent))
+    try:
+        module = ctypes.WinDLL(str(binary))
+    except OSError as error:
+        print("LoadLibrary failed:", error)
+        return
+    for name in ("InitDll", "GetPluginFactory", "ExitDll"):
+        print(name, "exported:", hasattr(module, name))
+    module.InitDll.restype = ctypes.c_bool
+    print("InitDll ->", module.InitDll())
+    module.GetPluginFactory.restype = ctypes.c_void_p
+    print("GetPluginFactory ->", module.GetPluginFactory())
+
+
 def load():
-    plugin = load_plugin(bundle)
+    try:
+        plugin = load_plugin(bundle)
+    except ImportError:
+        if sys.platform == "win32":
+            explain_windows_load_failure()
+        raise
     assert plugin.name == "GuitarCraft"
     assert {"doubler", "transpose", "delay_enabled", "eq_low", "reverb_mix",
             "amplifier_enabled", "depth", "bypass", "rhythm_punch",
