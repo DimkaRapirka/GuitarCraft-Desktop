@@ -1,17 +1,17 @@
 {
-  "version": "0.12.1",
+  "version": "0.14.0",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/DimkaRapirka/GuitarCraft-Desktop/releases/download/v0.12.1/GuitarCraft_0.12.1_aarch64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUT1B0c0ErWGI2dXNkMS9tRFV6SzJ1cWQ5c1djSFFGM3hUSDJWQTltN2tFVy84cTF3OFc1cEwzb0IyY0xzbjhFSUQydGVRUk5oY3ZITHI1S1RLUldqcFBqaWNwZm9UYmcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NjMzMTI5CWZpbGU6R3VpdGFyQ3JhZnRfMC4xMi4xX2FhcmNoNjQuYXBwLnRhci5negl2ZXJzaW9uOjAuMTIuMQpMSkVONUZKczFORC9TTzlqcHlDcTFia3kwUlRNV3BnTXJwZlhCWWFiakpRUGw2RUdtSWxSSkd6am8rT0JISWZBVzNmRzNMa0NwV0p2b0JNWXBJOXpDQT09Cg=="
+      "url": "https://github.com/DimkaRapirka/GuitarCraft-Desktop/releases/download/v0.14.0/GuitarCraft_0.14.0_aarch64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUT1B0c0ErWGI2dXZiajY1S1RsaUpETEhtQkNsNVVndFZWamNFMzh3bXcweG95Z2dkbjQ1LzZUNktDV1lOdVpvZWFJcHdtWVBlMS9icXF6MGhFMUx2UTJmbDZEYXBwUGc4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjA0MjkyCWZpbGU6R3VpdGFyQ3JhZnRfMC4xNC4wX2FhcmNoNjQuYXBwLnRhci5negl2ZXJzaW9uOjAuMTQuMAorREJ1dzNZV0NSUnJWV2RVVVFTbTFlTUx1eTZLWithZmdpQ1JEQXNzUU9Xd0QrMjFDS0J0YnJsc2FRS3RtckpIMTAvckdZOFpkTkp3Nkt6Vm91cGhCdz09Cg=="
     },
     "windows-x86_64": {
-      "url": "https://github.com/DimkaRapirka/GuitarCraft-Desktop/releases/download/v0.12.1/GuitarCraft_0.12.1_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUT1B0c0ErWGI2dW9IMW1uczh0UnpVSW5xUlJDTU9WMDVHUThFemJEc0hZZDFVZUttMGVDVTVtRUtLMmlvM2JqMmFvanVLVTcrMXhpVUdlN1pYWUFYSmxKNTN5NmE1Z0FjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NjMzMTI5CWZpbGU6R3VpdGFyQ3JhZnRfMC4xMi4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEyLjEKeFhQUjM5eXkyaTliZ2k5M1hoRDRxS3B0OWhUZ25DM2hVVjFLOHdpQ2M1QURmejNvVnhOcytRU1BqSmRReWlCaDVkSVFhL3QzbFd6Y0UwQ1lnT2d5QlE9PQo="
+      "url": "https://github.com/DimkaRapirka/GuitarCraft-Desktop/releases/download/v0.14.0/GuitarCraft_0.14.0_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUT1B0c0ErWGI2dXF1TzlzeCtPbS9wazFOK1JPKzlLNnZSM2M5RW9iVTFXMENiSVJOd0ljRWc4VDVaRHJBbGpLM1BmUDN6M1lhazc0YXVXeEYxbS9QWkowRVlyckxKaUFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjA0MjkyCWZpbGU6R3VpdGFyQ3JhZnRfMC4xNC4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjE0LjAKM094RWpiczZTVVFobTBNNUI1SmduL0lRT3d0bUI2L0w4aVBvWFlJeUY0SVZGcVd1V2p3aVJVWDVwYnQ0V2d5MXI3c2hEVi9Wb2dlM2NjR3pnZk51RHc9PQo="
     },
     "linux-x86_64-deb": {
-      "url": "https://github.com/DimkaRapirka/GuitarCraft-Desktop/releases/download/v0.12.1/GuitarCraft_0.12.1_amd64.deb",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUT1B0c0ErWGI2dXFjdVNKU1p1cmdLNE1aWHZuLzFxT2k4ak9JNGFueVlzL3ZNeG8vNXhETFF2UUw3TWdFbnhNMUE4RklxT3BVeFZNVCsra3FGL2VEZSsxc3phRk1nOEFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NjMzMTMwCWZpbGU6R3VpdGFyQ3JhZnRfMC4xMi4xX2FtZDY0LmRlYgl2ZXJzaW9uOjAuMTIuMQpOTm52cVdrN0hQM2VOM2RFQ0lKS1g5TDJ6encxSHgwODJ2UlM1d2thTVZuejZyUDlBd0xZbVhoRkE1K2dZSkcrei9oS3BycEpQSTcyV3VFZDBSanNEQT09Cg=="
+      "url": "https://github.com/DimkaRapirka/GuitarCraft-Desktop/releases/download/v0.14.0/GuitarCraft_0.14.0_amd64.deb",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUT1B0c0ErWGI2dWxSbnNIL2xTK2FiOUIzNkVoem1GZitLakhQQmQ4bmJvMHdsSmh3S2x1LzNiejlBUzdMYjI3WDVqajJUSzRsYlBmVGVyOEhZeEJrZkFjNmw2V0tPT2d3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjA0MjkyCWZpbGU6R3VpdGFyQ3JhZnRfMC4xNC4wX2FtZDY0LmRlYgl2ZXJzaW9uOjAuMTQuMAppK3B6eTlFTVZDUWw4OXByRmhtTlFkUFRsMFd6M0FiNit0dDFaZzBjLzBBTjZYZzJaVUdlaVZyQ0ErbDYwOXRJVmxBVzI3eEw5UUNLUmZYS0hFM09CUT09Cg=="
     }
   }
 }
