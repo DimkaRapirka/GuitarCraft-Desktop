@@ -73,19 +73,19 @@ fn unit(
     });
     Ok(child(&face, "div", "ru-content", ""))
 }
-fn lcd(app: &JsValue, kind: &str) -> Result<(), JsValue> {
+pub(crate) fn lcd(app: &JsValue, kind: &str) -> Result<(), JsValue> {
     let Some(el) = doc().query_selector(&format!("[data-rack='{kind}'] .lcd-text"))? else {
         return Ok(());
     };
     let s = get(&get(&get(app, "store"), "state"), kind);
     let (big, small) = if kind == "delay" {
-        let bpm = num(&get(app, "settings"), "bpm", 120.);
+        let bpm = num(app, "hostTempo", num(&get(app, "settings"), "bpm", 120.));
         let sync = string(&s, "sync");
         let t = sync_time(&sync, bpm);
         (
             format!("{:.0} ms", t.unwrap_or(num(&s, "time", 400.))),
             if t.is_some() {
-                format!("{} · {bpm} BPM", sync.to_uppercase())
+                format!("{} · {} BPM", sync.to_uppercase(), (bpm * 100.).round() / 100.)
             } else {
                 "FREE".into()
             },

@@ -91,7 +91,7 @@ impl State {
                 .or_else(|| cfg[k].as_str().and_then(|v| v.parse().ok()))
                 .unwrap_or(default)
         };
-        let info=cmd("engine_configure",&json!({"cfg":{"mode":cfg["mode"],"input":device("input"),"output":device("output"),"channel":n("channel",0),
+        let info=cmd("engine_configure",&json!({"cfg":{"mode":cfg["mode"],"asio":device("asio"),"input":device("input"),"output":device("output"),"channel":n("channel",0),
             "output_pair":n("outputPair",0),"mono":cfg["mono"]==true,"buffer":n("buffer",128),"sample_rate":Some(n("sampleRate",0)).filter(|n|*n>0)}})).await?;
         self.refresh().await?;
         Ok(info)
@@ -132,7 +132,7 @@ impl State {
             return;
         }
         let s = self.clone();
-        let cb = Closure::once_into_js(move |_: f64| {
+        let flush = move || {
             spawn_local(async move {
                 loop {
                     let state = s.pending.borrow_mut().take();
@@ -142,12 +142,17 @@ impl State {
                     let rig = invoke(
                         &s.project,
                         "audio_rig",
-                        &[state, s.audition.borrow().clone(), s.bpm.get().into()],
+                        &[state.clone(), s.audition.borrow().clone(), s.bpm.get().into()],
                     );
                     match rig {
                         Ok(rig) => {
                             let args = Object::new();
                             set(&args, "rig", &rig);
+                            if crate::host::in_plugin() {
+                                set(&args, "document", &state);
+                                set(&args, "bpm", &s.bpm.get().into());
+                                set(&args, "compare", &get(&crate::desktop::app(), "comparing"));
+                            }
                             if let Err(e) = command("engine_set_rig", &args).await {
                                 web_sys::console::warn_1(&e);
                             }
@@ -157,7 +162,14 @@ impl State {
                 }
                 s.scheduled.set(false);
             });
-        });
+        };
+        // A DAW can suspend WebView animation frames when an editor is covered.
+        // Queue the native edit immediately and coalesce while IPC is in flight.
+        if crate::host::in_plugin() {
+            flush();
+            return;
+        }
+        let cb = Closure::once_into_js(move |_: f64| flush());
         if web_sys::window()
             .unwrap()
             .request_animation_frame(cb.unchecked_ref())
@@ -203,9 +215,10 @@ impl RustEngine {
         })
     }
     pub async fn init(&self, cfg: JsValue) -> Result<(), JsValue> {
-        let result = self.configure(cfg).await;
         self.state.poll();
-        result.map(|_| ())
+        // The saved duplex device is opened once, by apply_audio after the rig has loaded.
+        if get(&cfg, "deferDevice").is_truthy() { return Ok(()) }
+        self.configure(cfg).await.map(|_| ())
     }
     pub async fn configure(&self, cfg: JsValue) -> Result<JsValue, JsValue> {
         self.state
@@ -391,7 +404,7 @@ impl RustEngine {
                 .collect::<Vec<_>>()
         };
         js(
-            &json!({"inputs":names("inputs"),"outputs":names("outputs"),"labelsHidden":false,"defaultInput":d["defaultInput"],"defaultOutput":d["defaultOutput"]}),
+            &json!({"driver":d["driver"],"asioDrivers":d["asioDrivers"],"inputs":names("inputs"),"outputs":names("outputs"),"labelsHidden":false,"defaultInput":d["defaultInput"],"defaultOutput":d["defaultOutput"]}),
         )
     }
     #[wasm_bindgen(js_name=setOutput)]

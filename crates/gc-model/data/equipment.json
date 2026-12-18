@@ -452,6 +452,11 @@
         "def": 0.5
       },
       {
+        "id": "depth",
+        "name": "Depth",
+        "def": 0.5
+      },
+      {
         "id": "master",
         "name": "Master",
         "def": 0.5

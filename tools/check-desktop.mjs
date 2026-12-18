@@ -67,6 +67,9 @@ try {
   await call('ui.closeModals');
   await call('ui.openSettings',{tab:'audio'});
   await until(async () => (await dom('.lat-box b'))?.text.includes('Estimated latency'));
+  if (process.platform === 'win32') {
+    assert.equal((await dom('#set-audio-driver option:checked')).text, 'WASAPI');
+  }
   assert.match((await dom('.lat-box span')).text, /^Output \d+\.\d ms$/);
   const windowsRunnerWithoutAudio = process.platform === 'win32'
     && process.env.GITHUB_ACTIONS === 'true'
@@ -83,12 +86,41 @@ try {
   assert((await dom('#btn-latency')).text.includes('kHz'));
   assert.equal((await call('engine.status')).diPlaying, false);
   assert.equal((await dom('#btn-play')).text, '▶');
+  const loops = await call('di.list');
+  assert.equal(loops.length, 12);
+  assert.equal(loops.find(loop => loop.current).index, 4);
+  assert.equal((await dom('#di-select option:checked')).text, 'E · Tight riff');
+  assert.equal((await dom('#di-file')).text, 'File…');
+  assert.equal((await dom('#di-tempo')).text, '120 BPM');
+  assert.equal(loops.filter(loop => loop.group === 'take').length, 4);
+  assert.equal(loops.filter(loop => loop.group === 'mute').length, 4);
+  await assert.rejects(call('di.play', {index:999}), /DI/);
+  assert.equal((await call('engine.status')).diPlaying, false);
+  for (const {index, name, bpm} of loops.slice(4)) {
+    assert.equal((await call('di.play', {index})).playing, name);
+    const native = await call('engine.status');
+    assert.equal(native.di, name);
+    assert.equal(native.diPlaying, true);
+    assert(await dom('#di-select option[value="'+index+'"]:checked'));
+    assert.equal((await dom('#di-tempo')).text, bpm+' BPM');
+    assert.equal((await call('settings.get')).bpm, 120);
+  }
+  await call('di.play', {index:5});
+  await demo({click:'#di-tempo',dur:80});
+  await until(async () => (await call('settings.get')).bpm === 160);
+  await call('di.play', {index:4});
+  assert.equal((await call('settings.get')).bpm, 160);
+  await demo({click:'#di-tempo',dur:80});
+  await until(async () => (await call('settings.get')).bpm === 120);
+  await call('di.stop');
+  console.log('DI menu, recorded loops, native playback, invalid index and tempo button passed.');
   await demo({click:'#btn-play'});
   await until(async () => (await call('engine.status')).diPlaying);
   await demo({click:'#btn-play'});
   await until(async () => !(await call('engine.status')).diPlaying);
   await demo({click:'#btn-tuner'});
   await until(() => dom('#tn-note'));
+  const tapX = (await dom('#btn-tap')).x;
   if (windowsRunnerWithoutAudio) {
     console.log('No WASAPI output endpoint on this runner. Skipping playback in the tuner UI.');
     assert.equal(await call('tuner.read'), null);
@@ -106,10 +138,51 @@ try {
       console.error({audio, reading});
       throw error;
     }
+    await until(async () => (await dom('#mini-tuner')).text.includes('¢'));
+    assert.equal((await dom('#btn-tap')).x, tapX, 'A tuner reading moved TAP');
+    await call('ui.openSettings',{tab:'audio'});
+    await until(() => dom('#measure-input'));
+    assert.match((await dom('#active-input')).text, /.+ · DI$/);
+    const inputGain = async () => (await call('state.raw')).input.gain;
+    const before = await inputGain();
+    await demo({click:'#measure-input'});
+    await until(() => dom('#measure-input:not([disabled])'), 12000);
+    const result = (await dom('#input-reading')).text;
+    assert.match(result, /dBFS/);
+    assert(await dom('#apply-input:not([hidden])'));
+    assert.equal(await inputGain(), before, 'Measurement changed the input without confirmation');
+    await demo({click:'#apply-input'});
+    assert((await inputGain()) < 0, result);
     await call('di.stop');
     await until(async () => (await call('tuner.read')) === null, 3000);
+    await demo({click:'#measure-input'});
+    await until(() => dom('#measure-input:not([disabled])'), 12000);
+    assert.match((await dom('#input-reading')).text, /Weak signal/);
+    assert(await dom('#apply-input[hidden]'), 'Silence offered an input boost');
+    await call('ui.closeModals');
+    await call('history.undo');
+    assert.equal(await inputGain(), before);
   }
   await demo({click:'#btn-tuner'});
+  const ampDepth = async () => (await call('state.raw')).amp.channels;
+  assert.equal((await ampDepth()).rhythm.depth, 0.5);
+  await demo({click:'[data-channel="rhythm"]'});
+  await until(() => dom('[data-knob="amp.depth"]'));
+  const [presence, depthKnob, master] = await Promise.all(['presence','depth','master'].map(id => dom('[data-ctl="'+id+'"]')));
+  assert(presence.x < depthKnob.x && depthKnob.x < master.x);
+  await demo({drag:'[data-knob="amp.depth"]',dy:-36,dur:180});
+  assert((await ampDepth()).rhythm.depth > 0.5);
+  assert.equal((await ampDepth()).lead.depth, 0.5);
+  await call('history.undo');
+  assert.equal((await ampDepth()).rhythm.depth, 0.5);
+  await until(() => dom('[data-voice="punch"]'));
+  await demo({click:'[data-voice="punch"]'});
+  assert.equal((await ampDepth()).rhythm.voice, 'punch');
+  assert.equal((await ampDepth()).lead.voice, 'classic');
+  await call('history.undo');
+  assert.equal((await ampDepth()).rhythm.voice, 'classic');
+  await until(() => dom('[data-channel="crunch"]'));
+  await demo({click:'[data-channel="crunch"]'});
   assert(await dom('.brand img.logo[src="wasm/app-icon.png"]'));
   await screenshot('amplifier');
   assert.equal((await call('catalog.search', {query:'clarinot'}))[0].id, 'gc.clarinot-clean');
@@ -170,6 +243,34 @@ try {
   }
   await demo({click:'[data-cab="1x10-tiny"]'},{click:'#btn-closeup'});
   assert(await dom('.cab-pic.close'));
+  await call('param.set', {target:'cab',param:'b.on',value:true});
+  const cab = async () => (await call('state.raw')).cab;
+  const mix = await cab();
+  await demo({click:'.s-b .ms-focus'});
+  assert(await dom('.s-b .ms-focus[aria-pressed="true"]'));
+  assert.equal((await dom('.cab-pic.close .mic-a')).w, 0);
+  assert((await dom('.cab-pic.close .mic-b')).w > 0);
+  assert.deepEqual(await cab(), mix, 'Mic focus changed the sound');
+  await demo({drag:'.cab-pic .aim-b',dropOn:'.cab-pic',dur:180});
+  assert((await cab()).mics.b.position < 0.02);
+  assert.deepEqual((await cab()).mics.a, mix.mics.a);
+  await demo({click:'.s-a .ms-focus'});
+  assert.equal((await dom('.cab-pic.close .mic-b')).w, 0);
+  assert((await dom('.cab-pic.close .mic-a')).w > 0);
+  assert.equal(await dom('.s-a .ms-speakers'), null);
+  const positions = (await cab()).mics;
+  for (const model of ['4x12-g','4x12-v']) {
+    await demo({click:'[data-cab="'+model+'"]'}, {click:'.s-a [data-speaker="1"]'}, {click:'.s-b [data-speaker="4"]'});
+    const split = (await cab()).mics;
+    assert.deepEqual(split.a, {...positions.a, speaker:1});
+    assert.deepEqual(split.b, {...positions.b, speaker:4});
+    assert((await dom('.cab-caption')).text.includes('#4'));
+    await demo({click:'.s-b [data-speaker="1"]'});
+    assert.equal((await cab()).mics.b.speaker,1);
+    assert.equal((await cab()).mics.a.speaker,1);
+  }
+  await demo({click:'[data-cab="1x10-tiny"]'});
+  assert.equal(await dom('.s-b .ms-speakers'), null);
   assert(!(await call('skin.list')).some(skin => ['tokyo-ghoul', 'tokyo-ghoul-white'].includes(skin.id)));
   const skinFile = path.resolve('app/assets/skins/skin_ember.png');
   const importedSkin = await call('skin.import',{file:skinFile,name:'Imported combo',edit:false});
@@ -228,6 +329,8 @@ try {
   assert.equal((await call('state.get')).chain.find(block => block.uid === fuzz).params.stab.value,0.42);
   const ctl = JSON.parse(await readFile(process.env.GC_CONTROL_FILE,'utf8'));
   assert.equal(ctl.pid,child.pid);
+  await call('di.play', {index:6});
+  await call('di.stop');
   for (const [language, settingsLabel, latencyLabel] of [
     ['ru', 'НАСТРОЙКИ', 'Оценка задержки'],
     ['en', 'SETTINGS', 'Estimated latency'],
@@ -235,6 +338,9 @@ try {
     await call('settings.set', {language});
     await restart();
     assert(await dom('html[lang="' + language + '"]'));
+    await until(() => dom('#di-select option[value="6"]:checked'));
+    assert.equal((await dom('#di-select option:checked')).text, language==='ru'?'Drop C · Брейкдаун':'Drop C · Breakdown');
+    assert.equal((await call('engine.status')).diPlaying,false);
     assert((await dom('#btn-settings')).text.includes(settingsLabel));
     await call('ui.openSettings',{tab:'language'});
     await until(() => dom('#set-language option[value="' + language + '"]:checked'));
@@ -242,7 +348,7 @@ try {
     await until(async () => (await dom('.lat-box b'))?.text.includes(latencyLabel));
     await call('ui.closeModals');
   }
-  console.log('Desktop UI, chain reordering, backgrounds, amp skin, tuner, catalog, MIDI, history, presets and MCP passed.');
+  console.log('Desktop UI, chain reordering, backgrounds, amp skin, Depth, tuner, microphone focus, catalog, MIDI, history, presets and MCP passed.');
 } finally {
   if (child.exitCode === null && child.signalCode === null) child.kill();
   await exit;

@@ -269,6 +269,13 @@ impl Rig {
                 }
                 ("/amp/channel".into(), value.clone())
             }
+            "amp" if key == "voice" => {
+                let ch = text(&r["amp"], "channel");
+                if !matches!((ch, value.as_str()), ("rhythm", Some("classic" | "punch")) | ("lead", Some("classic" | "sustain"))) {
+                    return Err("Для Rhythm доступны classic и punch, для Lead доступны classic и sustain".into());
+                }
+                (format!("/amp/channels/{ch}/voice"), value.clone())
+            }
             "amp" | "eq" | "delay" | "reverb" if !(uid == "delay" && key == "sync") => {
                 let def = list(&EQUIPMENT["params"][&uid])
                     .iter()
@@ -301,6 +308,13 @@ impl Rig {
                 };
                 let bool_of = |v: &Value| v.as_bool().map(Value::from).ok_or_else(|| "Ожидается переключатель".to_string());
                 let v = match (group, leaf) {
+                    ("a" | "b", "speaker") => {
+                        let speaker = finite(value)?;
+                        if !(0.0..=4.0).contains(&speaker) || speaker.fract() != 0.0 {
+                            return Err("Динамик 4×12 — целое число от 1 до 4 или 0 для STD".into());
+                        }
+                        json!(speaker as u8)
+                    }
                     ("b", "mic") if value.is_null() || value == "" => Value::Null,
                     ("a" | "b" | "room", "mic") | ("", "model") => {
                         let bank = if leaf == "model" { "cabs" } else { "mics" };
@@ -318,7 +332,7 @@ impl Rig {
                     ("a" | "b", "on" | "phase") | ("room", "on") => bool_of(value)?,
                     ("", "solo") => match value.as_str() { None | Some("") => Value::Null, Some(s @ ("a" | "b" | "room")) => json!(s), _ => return Err("solo: a, b, room или пусто".into()) },
                     ("", "irPath") if value.is_null() || value.is_string() => value.clone(),
-                    _ => return Err(format!("Неизвестный параметр кабинета {key}. Есть: model, level, solo, irPath, a.mic/position/distance/angle/level/pan/phase/on, b.*, room.on/room/mic/distance/width/level/lowcut")),
+                    _ => return Err(format!("Неизвестный параметр кабинета {key}. Есть: model, level, solo, irPath, a.mic/speaker/position/distance/angle/level/pan/phase/on, b.*, room.on/room/mic/distance/width/level/lowcut")),
                 };
                 canonical = if group.is_empty() { leaf.to_string() } else { format!("{group}.{leaf}") };
                 let path = match group { "" => format!("/cab/{leaf}"), "room" => format!("/cab/room/{leaf}"), g => format!("/cab/mics/{g}/{leaf}") };
@@ -437,6 +451,26 @@ mod tests {
         assert!(r
             .chain_action("chain.remove", &json!({"target":"cab"}), "ui")
             .is_err());
+    }
+
+    #[test]
+    fn mic_speaker_assignment_survives_undo_and_switching_cabs() {
+        let mut r = Rig::default();
+        for (key, v) in [("a.speaker",json!(1)), ("b.speaker",json!(4)), ("b.distance",json!(0.72))] {
+            r.set_param("cab",key,&v,"ui",None).unwrap();
+        }
+        let before = r.session.rig()["cab"].clone();
+        r.set_param("cab","b.speaker",&json!(1),"ui",None).unwrap();
+        assert_eq!(r.audio_rig(120.)["cab"]["mics"]["b"]["speaker"], 1);
+        r.session.undo();
+        assert_eq!(r.session.rig()["cab"],before);
+        for bad in [json!(-1),json!(5),json!(1.5)] {
+            assert!(r.set_param("cab","a.speaker",&bad,"ui",None).is_err());
+        }
+        for id in ["1x12-open","4x12-g"] {
+            r.set_param("cab","model",&json!(id),"ui",None).unwrap();
+            assert_eq!(r.audio_rig(120.)["cab"]["mics"],before["mics"]);
+        }
     }
 
     #[test]

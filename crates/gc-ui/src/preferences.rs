@@ -22,6 +22,7 @@ fn copy_fields(to: &JsValue, from: &JsValue) {
 pub async fn load_settings(app: JsValue) -> Result<JsValue, JsValue> {
     let s = js(
         &json!({"language":"en","inputMode":"di","inputDevice":"default","inputChannel":0,"outputDevice":"default","bufferSize":128,
+        "asioDriver":"","asioChannel":0,"asioPair":0,
         "tunerRef":440,"tunerMute":true,"bpm":120,"metronomeLevel":0.5,"mcpEnabled":false,"showAgentPanel":true}),
     )?;
     let saved = host::command("settings_load", &JsValue::UNDEFINED).await?;
@@ -59,12 +60,14 @@ pub async fn apply_audio(app: JsValue) -> Result<(), JsValue> {
     let s = get(&app, "settings");
     let e = get(&app, "engine");
     let cfg = Object::new();
+    let asio = !string(&s, "asioDriver").is_empty();
     for (from, to) in [
         ("inputMode", "mode"),
+        ("asioDriver", "asio"),
         ("inputDevice", "input"),
-        ("inputChannel", "channel"),
+        (if asio { "asioChannel" } else { "inputChannel" }, "channel"),
         ("outputDevice", "output"),
-        ("outputPair", "outputPair"),
+        (if asio { "asioPair" } else { "outputPair" }, "outputPair"),
         ("mono", "mono"),
         ("bufferSize", "buffer"),
         ("sampleRate", "sampleRate"),

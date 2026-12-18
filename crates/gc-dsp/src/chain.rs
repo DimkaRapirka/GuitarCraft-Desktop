@@ -81,13 +81,14 @@ pub fn kernel_for(n: &PlanNode, sr: f32, ir_file: &dyn Fn(&str) -> Option<Vec<f3
 }
 
 /// A block of the running chain. After the cab the chain is stereo: `twin` processes the right channel.
-pub struct Node { pub uid: String, pub kind: String, pub key: Option<String>, pub proc: Box<dyn Processor>, pub twin: Option<Box<dyn Processor>> }
+pub struct Node { pub uid: String, pub kind: String, pub key: Option<String>, pub proc: Box<dyn Processor>, pub twin: Option<Box<dyn Processor>>, pub bypassed: bool }
 pub struct Chain { pub sig: String, pub nodes: Vec<Node> }
 impl Chain {
     /// Mono in `mono`; stereo result in `l`/`r` (both copies of mono when nothing splits).
     pub fn process(&mut self, mono: &mut [f32], l: &mut [f32], r: &mut [f32]) {
         let mut stereo = false;
         for n in self.nodes.iter_mut() {
+            if n.bypassed { continue; }
             if !stereo {
                 if n.proc.splits() { n.proc.process_split(mono, l, r); stereo = true; } else { n.proc.process(mono); }
             } else {
@@ -114,7 +115,7 @@ pub fn build_chain(p: &Plan, sr: f32, user: &HashMap<String, Value>, kernels: &m
             key = Some(k);
         }
         keys.push(key.clone());
-        nodes.push(Node { uid: n.uid.clone(), kind: n.kind.clone(), key, proc, twin });
+        nodes.push(Node { uid: n.uid.clone(), kind: n.kind.clone(), key, proc, twin, bypassed: false });
     }
     (Chain { sig: p.sig.clone(), nodes }, keys)
 }
@@ -159,6 +160,17 @@ impl Rack {
             in_gain: Smooth::new(1.0, sr, 0.02), pitch: PitchShift::new(sr), gate: Gate::new(sr), out_gain: Smooth::new(db_to_gain(-9.0), sr, 0.02), fader: Smooth::new(1.0, sr, 0.01),
             dbl_line: DelayLine::new((sr * 0.06) as usize), dbl_mix: Smooth::new(0.0, sr, 0.03), dbl_time: Smooth::new(0.012 * sr, sr, 0.05), dbl_lfo: Lfo::new(sr, 0.31, Wave::Sine),
             lim_l: Limiter::new(sr), lim_r: Limiter::new(sr), scratch: vec![0.0; 8192], scratch2: vec![0.0; 8192], sl: vec![0.0; 8192], sr_: vec![0.0; 8192], ol: vec![0.0; 8192], or: vec![0.0; 8192], meters: Meters { raw: 0.0, input: 0.0, output: 0.0, gate_open: false } }
+    }
+    /// Reset host transport history in place without rebuilding filters and convolvers.
+    pub fn reset(&mut self) {
+        self.in_gain.reset(); self.out_gain.reset(); self.fader.reset();
+        self.gate.reset(); self.pitch.reset();
+        self.dbl_line.reset(); self.dbl_mix.reset(); self.dbl_time.reset(); self.dbl_lfo.reset();
+        self.lim_l = Limiter::new(self.sr); self.lim_r = Limiter::new(self.sr);
+        for n in self.chain.nodes.iter_mut() {
+            n.proc.reset();
+            if let Some(twin) = &mut n.twin { twin.reset(); }
+        }
     }
     pub fn handle(&mut self, m: Msg, trash: &mut dyn FnMut(Garbage)) {
         match m {

@@ -135,6 +135,23 @@ mod tests {
     }
 
     #[test]
+    fn amp_voices_are_per_channel_and_can_be_undone() {
+        let mut r = rig::Rig::default();
+        let set = |r: &mut rig::Rig, k, v: &str| r.set_param("amp", k, &json!(v), "test", None);
+        assert!(set(&mut r, "voice", "punch").is_err());
+        set(&mut r, "channel", "rhythm").unwrap();
+        assert!(set(&mut r, "voice", "sustain").is_err());
+        set(&mut r, "voice", "punch").unwrap();
+        set(&mut r, "channel", "lead").unwrap();
+        set(&mut r, "voice", "sustain").unwrap();
+        let doc = normalize(r.session.rig()).unwrap();
+        assert_eq!(doc["amp"]["channels"]["lead"]["voice"], "sustain");
+        r.session.undo().unwrap();
+        assert_eq!(r.session.rig()["amp"]["channels"]["lead"]["voice"], "classic");
+        assert_eq!(r.session.rig()["amp"]["channels"]["rhythm"]["voice"], "punch");
+    }
+
+    #[test]
     fn factory_presets_and_pedal_art_are_available() {
         assert_eq!(PEDALS.len(), 25);
         let artwork: Vec<_> = PEDALS
@@ -150,7 +167,10 @@ mod tests {
             );
         }
         let factory = factory_presets();
-        assert_eq!(factory.len(), 5);
+        assert_eq!(factory.len(), 7);
+        assert_eq!(factory[2]["amp"]["channels"]["rhythm"]["voice"], "classic");
+        assert_eq!(factory[5]["amp"]["channels"]["rhythm"]["voice"], "punch");
+        assert_eq!(factory[6]["amp"]["channels"]["lead"]["voice"], "sustain");
         assert_eq!(factory[0]["chain"][0]["pedal"], "gc.squash");
         assert_ne!(
             factory[0]["chain"][0]["uid"],

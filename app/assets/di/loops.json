@@ -1,0 +1,14 @@
+[
+  {"name":"Риффы — палм-мьют","file":"di_riff.wav","group":"classic","bpm":120},
+  {"name":"Аккорды — открытые","file":"di_chords.wav","group":"classic","bpm":120},
+  {"name":"Лид — фраза","file":"di_lead.wav","group":"classic","bpm":120},
+  {"name":"Открытые струны","file":"di_open_strings.wav","group":"classic"},
+  {"name":"E · Плотный рифф","file":"di_punch_e.wav","group":"mute","bpm":120},
+  {"name":"Drop D · Галоп","file":"di_gallop_d.wav","group":"mute","bpm":160},
+  {"name":"Drop C · Брейкдаун","file":"di_break_c.wav","group":"mute","bpm":90},
+  {"name":"E · Сила удара","file":"di_touch_e.wav","group":"mute","bpm":100},
+  {"name":"Аккорды · Отсечки","file":"di_chops.wav","group":"take","bpm":93},
+  {"name":"Арпеджио · Перебор","file":"di_arpeggio.wav","group":"take","bpm":110},
+  {"name":"Фанк · Двойные ноты","file":"di_funk.wav","group":"take","bpm":90},
+  {"name":"Лид · Фразировка","file":"di_solo.wav","group":"take","bpm":110}
+]

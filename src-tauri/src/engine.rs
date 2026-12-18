@@ -1,4 +1,4 @@
-//! Native audio engine: CoreAudio (cpal) streams, the real-time callback around `gc_dsp::chain::Rack`,
+//! Native audio engine: CPAL or Windows ASIO, a shared callback around `gc_dsp::chain::Rack`,
 //! analysis/tuner/recorder in a background thread, and the control side that turns rigs into chains.
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat};
@@ -14,6 +14,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+mod di;
+mod input_level;
+#[cfg(any(windows, test))]
+mod asio;
+use input_level::InputLevel;
 
 fn f2u(v: f32) -> u32 { v.to_bits() }
 fn u2f(v: u32) -> f32 { f32::from_bits(v) }
@@ -33,11 +38,14 @@ pub struct Shared {
 pub enum Cb { Rack(Msg), Di(Box<Vec<f32>>) }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
-pub struct AudioConfig { pub mode: String, pub input: Option<String>, pub channel: u16, pub output: Option<String>, #[serde(default)] pub output_pair: u16, #[serde(default)] pub mono: bool, pub buffer: u32, pub sample_rate: Option<u32> }
+pub struct AudioConfig { #[serde(default)] pub asio: Option<String>, pub mode: String, pub input: Option<String>, pub channel: u16, pub output: Option<String>, #[serde(default)] pub output_pair: u16, #[serde(default)] pub mono: bool, pub buffer: u32, pub sample_rate: Option<u32> }
 #[derive(Clone, Debug, Serialize, Default)]
-pub struct StreamInfo { pub sample_rate: u32, pub buffer: u32, pub output: String, pub input: Option<String>, pub in_channels: u16, pub channel: u16, pub out_channels: u16, pub output_pair: u16, pub output_default_buffer: bool, pub sample_rates: Vec<u32> }
+pub struct StreamInfo { pub input_names: Vec<String>, pub output_names: Vec<String>, pub sample_rate: u32, pub buffer: u32, pub output: String, pub input: Option<String>, pub in_channels: u16, pub channel: u16, pub out_channels: u16, pub output_pair: u16, pub output_default_buffer: bool, pub sample_rates: Vec<u32> }
 
-enum AudioCmd { Configure(AudioConfig, Sender<Result<StreamInfo, String>>) }
+enum AudioCmd {
+    Configure(AudioConfig, Sender<Result<StreamInfo, String>>),
+    Shutdown(Sender<()>),
+}
 
 pub struct Analysis {
     out: Vec<f32>,
@@ -47,6 +55,7 @@ pub struct Analysis {
     inp_count: usize,
     inp_rate: u32,
     inp_updated: Option<Instant>,
+    input_level: Option<InputLevel>,
     writer: Option<(hound::WavWriter<std::io::BufWriter<std::fs::File>>, PathBuf)>,
 }
 impl Analysis {
@@ -82,7 +91,7 @@ impl Engine {
         shared.bpm.store(f2u(120.0), Relaxed); shared.metro_level.store(f2u(0.5), Relaxed);
         let analysis = Arc::new(Mutex::new(Analysis {
             out: vec![0.0; 1 << 16], out_pos: 0, inp: Vec::new(), inp_pos: 0,
-            inp_count: 0, inp_rate: 0, inp_updated: None, writer: None,
+            inp_count: 0, inp_rate: 0, inp_updated: None, input_level: None, writer: None,
         }));
         let e = Arc::new(Engine { shared, analysis, tx: Mutex::new(None), ctl: Mutex::new(Control { rig: Value::Null, sig: String::new(), keys: vec![], user: HashMap::new(), kernels: HashMap::new(), ir_files: HashMap::new(), di_src: None }),
             audio: atx, info: Mutex::new(StreamInfo::default()), di_name: Mutex::new(String::new()) });
@@ -92,6 +101,14 @@ impl Engine {
     }
     pub fn sr(&self) -> f32 { self.info.lock().sample_rate.max(8000) as f32 }
     fn send(&self, m: Cb) { if let Some(tx) = self.tx.lock().as_ref() { let _ = tx.try_send(m); } }
+
+    /// Let the audio thread release the device before the desktop process exits.
+    pub fn shutdown(&self) {
+        let (done, ack) = bounded(1);
+        if self.audio.send_timeout(AudioCmd::Shutdown(done), Duration::from_millis(100)).is_ok() {
+            let _ = ack.recv_timeout(Duration::from_secs(2));
+        }
+    }
 
     /// (Re)open audio devices. Rebuilds the chain at the new sample rate.
     pub fn configure(&self, cfg: AudioConfig) -> Result<StreamInfo, String> {
@@ -161,7 +178,6 @@ impl Engine {
         *self.di_name.lock() = name.to_string();
         self.ctl.lock().di_src = Some((data.clone(), sr));
         self.send(Cb::Di(Box::new(resample(&data, sr as f32, self.sr()))));
-        self.shared.di_restart.store(true, Relaxed);
     }
 
     // ---------- analysis ----------
@@ -212,6 +228,16 @@ impl Engine {
         self.shared.test_tone.fetch_add(1, Relaxed);
         Ok(())
     }
+    pub fn input_level(&self, start: bool) -> Value {
+        let mut analysis = self.analysis.lock();
+        if start {
+            analysis.input_level = Some(InputLevel::new(analysis.inp_rate));
+        }
+        match analysis.input_level.as_ref() {
+            Some(probe) => probe.report(),
+            None => json!({"state":"unavailable"}),
+        }
+    }
     pub fn meters(&self) -> Value {
         let s = &self.shared;
         json!({ "raw": u2f(s.meter_raw.load(Relaxed)), "input": u2f(s.meter_in.load(Relaxed)), "output": u2f(s.meter_out.load(Relaxed)), "gateOpen": s.gate_open.load(Relaxed) })
@@ -235,38 +261,8 @@ impl Engine {
     }
 }
 
-/// Linear resampler (DI files and IRs to the engine rate, live input when rates differ).
-pub fn resample(x: &[f32], from: f32, to: f32) -> Vec<f32> {
-    if (from - to).abs() < 1.0 || x.is_empty() { return x.to_vec(); }
-    let ratio = from / to; let n = (x.len() as f32 / ratio) as usize;
-    (0..n).map(|i| { let p = i as f32 * ratio; let i0 = p.floor() as usize; let fr = p - p.floor(); x[i0.min(x.len() - 1)] * (1.0 - fr) + x[(i0 + 1).min(x.len() - 1)] * fr }).collect()
-}
-
-/// Decode an audio file (wav/flac/mp3/ogg) to mono f32.
-pub fn decode_file(path: &str) -> Result<(Vec<f32>, u32), String> {
-    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    decode_stream(Box::new(f), std::path::Path::new(path).extension().and_then(|x| x.to_str()).map(|s| s.to_string()))
-}
-pub fn decode_bytes(bytes: Vec<u8>, ext: Option<String>) -> Result<(Vec<f32>, u32), String> { decode_stream(Box::new(std::io::Cursor::new(bytes)), ext) }
-fn decode_stream(src: Box<dyn symphonia::core::io::MediaSource>, ext: Option<String>) -> Result<(Vec<f32>, u32), String> {
-    use symphonia::core::{audio::SampleBuffer, codecs::DecoderOptions, formats::FormatOptions, io::MediaSourceStream, meta::MetadataOptions, probe::Hint};
-    let mss = MediaSourceStream::new(src, Default::default());
-    let mut hint = Hint::new(); if let Some(e) = ext.as_deref() { hint.with_extension(e); }
-    let probed = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default()).map_err(|e| e.to_string())?;
-    let mut fmt = probed.format;
-    let track = fmt.default_track().ok_or("no audio track")?.clone();
-    let sr = track.codec_params.sample_rate.unwrap_or(48000);
-    let mut dec = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|e| e.to_string())?;
-    let mut out = vec![];
-    while let Ok(pkt) = fmt.next_packet() {
-        if pkt.track_id() != track.id { continue; }
-        let Ok(buf) = dec.decode(&pkt) else { continue };
-        let spec = *buf.spec(); let ch = spec.channels.count().max(1);
-        let mut sb = SampleBuffer::<f32>::new(buf.capacity() as u64, spec); sb.copy_interleaved_ref(buf);
-        for fr in sb.samples().chunks(ch) { out.push(fr.iter().sum::<f32>() / ch as f32); }
-    }
-    Ok((out, sr))
-}
+mod media;
+pub use media::{decode_file, decode_bytes, resample};
 
 pub fn list_devices() -> Value {
     let host = cpal::default_host();
@@ -274,12 +270,18 @@ pub fn list_devices() -> Value {
     let inputs = names(host.input_devices().ok().map(|i| i.collect()));
     let outputs = names(host.output_devices().ok().map(|i| i.collect()));
     let di = host.default_input_device().and_then(|d| d.name().ok()); let dout = host.default_output_device().and_then(|d| d.name().ok());
-    json!({ "inputs": inputs, "outputs": outputs, "defaultInput": di, "defaultOutput": dout })
+    #[cfg(windows)]
+    let drivers = asio::drivers();
+    #[cfg(not(windows))]
+    let drivers = Vec::<String>::new();
+    json!({ "asioDrivers":drivers, "driver":host.id().name(), "inputs": inputs, "outputs": outputs, "defaultInput": di, "defaultOutput": dout })
 }
 
 // ------------------------------------------------------------------ audio thread
 struct ActiveStreams {
     streams: Vec<cpal::Stream>,
+    #[cfg(windows)]
+    asio: Option<asio::Session>,
     analysis_worker: JoinHandle<()>,
 }
 
@@ -288,20 +290,43 @@ fn audio_thread(e: Arc<Engine>, rx: Receiver<AudioCmd>) {
     // garbage disposal for objects coming back from the callback
     let (gtx, grx) = bounded::<Garbage>(256);
     std::thread::Builder::new().name("gc-garbage".into()).spawn(move || { for g in grx { drop(g); } }).unwrap();
-    while let Ok(AudioCmd::Configure(cfg, reply)) = rx.recv() {
+    while let Ok(command) = rx.recv() {
         if let Some(previous) = active.take() {
             drop(previous.streams);
+            #[cfg(windows)]
+            drop(previous.asio);
             let _ = previous.analysis_worker.join();
         }
-        e.analysis.lock().inp_updated = None;
+        let (cfg, reply) = match command {
+            AudioCmd::Configure(cfg, reply) => (cfg, reply),
+            AudioCmd::Shutdown(done) => {
+                let _ = done.send(());
+                break;
+            }
+        };
+        {
+            let mut analysis = e.analysis.lock();
+            analysis.inp_updated = None;
+            analysis.input_level = None;
+            analysis.inp_rate = 0;
+        }
         e.shared.live.store(false, Relaxed);
         e.shared.in_latency_us.store(0, Relaxed);
         e.shared.out_latency_us.store(0, Relaxed);
         e.shared.queued_frames.store(0, Relaxed);
         *e.tx.lock() = None;
-        let result = open_streams(&e, &cfg, gtx.clone(), None, false);
-        #[cfg(windows)]
-        let result = retry_wasapi_format(result, &e, &cfg, &gtx);
+        *e.shared.output_error.lock() = None;
+        let result = if let Some(name) = cfg.asio.as_deref() {
+            #[cfg(windows)]
+            { asio::open(&e, &cfg, name, gtx.clone()) }
+            #[cfg(not(windows))]
+            { Err(format!("ASIO · {name}: Windows only")) }
+        } else {
+            let result = open_streams(&e, &cfg, gtx.clone(), None, false);
+            #[cfg(windows)]
+            let result = retry_wasapi_format(result, &e, &cfg, &gtx);
+            result
+        };
         let r = result.map(|(streams, info)| { active = Some(streams); info });
         if let Err(error) = &r {
             *e.shared.output_error.lock() = Some(error.clone());
@@ -313,11 +338,8 @@ fn audio_thread(e: Arc<Engine>, rx: Receiver<AudioCmd>) {
 
 fn find_input_device(host: &cpal::Host, name: Option<&str>) -> Option<cpal::Device> {
     if let Some(name) = name.filter(|name| *name != "default") {
-        if let Some(device) = host.input_devices().ok()?
-            .find(|device| device.name().ok().as_deref() == Some(name))
-        {
-            return Some(device);
-        }
+        // A missing guitar interface must not silently open the system microphone.
+        return host.input_devices().ok()?.find(|device| device.name().ok().as_deref() == Some(name));
     }
     host.default_input_device()
 }
@@ -438,6 +460,140 @@ fn trim_live_queue(
     }
 }
 
+// The device layer only supplies and receives frames. Both paths use the same rack,
+// dry DI feed, recording and meters. ASIO needs no intermediate capture queue.
+type Capture<'a> = dyn FnMut(usize, &mut [f32]) + 'a;
+type Playback<'a> = dyn FnMut(usize, &[f32], &[f32]) + 'a;
+struct Queues {
+    tx: Sender<Cb>,
+    acons: rtrb::Consumer<f32>,
+    rcons: rtrb::Consumer<f32>,
+    tuner_consumer: rtrb::Consumer<f32>,
+}
+fn renderer(
+    shared: Arc<Shared>, sr: u32, live: bool, gtx: Sender<Garbage>,
+    mut tuner: Option<rtrb::Producer<f32>>, tuner_consumer: rtrb::Consumer<f32>,
+) -> (impl FnMut(usize, &mut Capture<'_>, &mut Playback<'_>) + Send + 'static, Queues) {
+    let (tx, rx) = bounded::<Cb>(512);
+    let mut rack = Rack::new(sr as f32);
+    let (mut aprod, acons) = rtrb::RingBuffer::<f32>::new(1 << 17);
+    let (mut rprod, rcons) = rtrb::RingBuffer::<f32>::new(1 << 18);
+    let mut di = di::Player::new(sr);
+    let mut last_click_bpm = 0.;
+    let (mut inp, mut l, mut r) = (vec![0f32; 4096], vec![0f32; 4096], vec![0f32; 4096]);
+    let mut metro_n: u64 = 0; let mut tone_seen = shared.test_tone.load(Relaxed); let mut tone_left = 0usize; let mut tone_ph = 0f32;
+    let srf = sr as f32;
+    let mut trash = move |g: Garbage| { let _ = gtx.try_send(g); };
+    let render = move |frames: usize, capture: &mut Capture<'_>, output: &mut Playback<'_>| {
+        let mut clip_changed = false;
+        while let Ok(m) = rx.try_recv() {
+            match m {
+                Cb::Rack(m) => rack.handle(m, &mut trash),
+                Cb::Di(d) => {
+                    trash(Garbage::Samples(di.replace(d)));
+                    clip_changed = true;
+                }
+            }
+        }
+        let restart = shared.di_restart.swap(false, Relaxed);
+        let playing = !live && shared.di_playing.load(Relaxed);
+        di.transport(playing, restart);
+        let mut done = 0;
+        let (mut mr, mut mi, mut mo) = (0f32, 0f32, 0f32);
+        let metro = shared.metro_on.load(Relaxed); let bpm = u2f(shared.bpm.load(Relaxed)).max(20.0); let mlev = u2f(shared.metro_level.load(Relaxed));
+        if playing && metro && (restart || clip_changed || bpm != last_click_bpm) {
+            metro_n = di.position();
+        }
+        last_click_bpm = if metro { bpm } else { 0. };
+        let tt = shared.test_tone.load(Relaxed); if tt != tone_seen { tone_seen = tt; tone_left = (srf * 0.7) as usize; }
+        while done < frames {
+            let n = (frames - done).min(inp.len());
+            let input = &mut inp[..n];
+            if live { capture(done, input); }
+            else { di.render(input); }
+            if let Some(tuner) = tuner.as_mut() {
+                for &sample in input.iter() {
+                    let _ = tuner.push(sample);
+                }
+            }
+            rack.process(input, &mut l[..n], &mut r[..n], &mut trash);
+            mr = mr.max(rack.meters.raw); mi = mi.max(rack.meters.input); mo = mo.max(rack.meters.output);
+            let rec = shared.recording.load(Relaxed);
+            for i in 0..n {
+                let (mut a, mut b) = (l[i], r[i]);
+                if rec { let _ = rprod.push(a); let _ = rprod.push(b); }
+                let _ = aprod.push(a);
+                if metro { // click on every beat, accent on the first of four
+                    let period = (srf * 60.0 / bpm) as u64; let ph = metro_n % period; let beat = (metro_n / period) % 4;
+                    if (ph as f32) < srf * 0.05 { let t = ph as f32 / srf; let f = if beat == 0 { 1760.0 } else { 1320.0 }; let c = (t * f * std::f32::consts::TAU).sin() * (-t * 90.0).exp() * mlev * 0.5; a += c; b += c; }
+                    metro_n += 1;
+                }
+                if tone_left > 0 { tone_ph += 440.0 / srf; let env = (tone_left as f32 / (srf * 0.05)).min(1.0); let t = (tone_ph * std::f32::consts::TAU).sin() * 0.15 * env; a += t; b += t; tone_left -= 1; }
+                l[i] = a;
+                r[i] = b;
+            }
+            output(done, &l[..n], &r[..n]);
+            done += n;
+        }
+        shared.meter_raw.store(f2u(mr), Relaxed); shared.meter_in.store(f2u(mi), Relaxed); shared.meter_out.store(f2u(mo), Relaxed); shared.gate_open.store(rack.meters.gate_open, Relaxed);
+    };
+    (render, Queues { tx, acons, rcons, tuner_consumer })
+}
+
+impl Queues {
+    fn start(self, e: &Engine, live: bool, tuner_rate: u32) -> JoinHandle<()> {
+        let Self { tx, mut acons, mut rcons, mut tuner_consumer } = self;
+        *e.tx.lock() = Some(tx);
+        e.shared.live.store(live, Relaxed);
+
+        // analysis / recorder thread for this stream generation
+        let an = e.analysis.clone();
+        {
+            let mut analysis = an.lock();
+            analysis.inp_rate = tuner_rate;
+            analysis.inp.resize(tuner_rate as usize * gc_dsp::analysis::TUNER_WINDOW_MS / 1000, 0.0);
+            analysis.inp_pos = 0;
+            analysis.inp_count = 0;
+            analysis.inp_updated = None;
+        }
+        let analysis_worker = std::thread::Builder::new().name("gc-analysis".into()).spawn(move || loop {
+            let mut got = false;
+            {
+                let mut a = an.lock();
+                while let Ok(x) = acons.pop() {
+                    let pos = a.out_pos;
+                    a.out[pos] = x;
+                    a.out_pos = (pos + 1) % a.out.len();
+                    got = true;
+                }
+                let mut count = 0;
+                while let Ok(x) = tuner_consumer.pop() {
+                    if let Some(probe) = a.input_level.as_mut() { probe.push(x); }
+                    let pos = a.inp_pos;
+                    a.inp[pos] = x;
+                    a.inp_pos = (pos + 1) % a.inp.len();
+                    count += 1;
+                }
+                if count > 0 {
+                    a.inp_count = (a.inp_count + count).min(a.inp.len());
+                    a.inp_updated = Some(Instant::now());
+                }
+                if let Some((w, _)) = a.writer.as_mut() {
+                    while let Ok(x) = rcons.pop() {
+                        let _ = w.write_sample((x.clamp(-1.0, 1.0) * 32767.0) as i16);
+                    }
+                } else {
+                    while rcons.pop().is_ok() {}
+                }
+            }
+            if acons.is_abandoned() && !got { break; }
+            std::thread::sleep(Duration::from_millis(15));
+        }).unwrap();
+
+        analysis_worker
+    }
+}
+
 fn open_streams(
     e: &Arc<Engine>,
     cfg: &AudioConfig,
@@ -474,8 +630,8 @@ fn open_streams(
     // input (live guitar)
     let live = cfg.mode == "live";
     let (mut prod, mut cons) = rtrb::RingBuffer::<f32>::new((sr as usize).max(4096));
-    let (tuner_producer, mut tuner_consumer) = rtrb::RingBuffer::<f32>::new(1 << 16);
-    let (live_tuner, mut di_tuner) = if live {
+    let (tuner_producer, tuner_consumer) = rtrb::RingBuffer::<f32>::new(1 << 16);
+    let (live_tuner, di_tuner) = if live {
         (Some(tuner_producer), None)
     } else {
         (None, Some(tuner_producer))
@@ -483,16 +639,8 @@ fn open_streams(
     let capture_frames = Arc::new(AtomicU32::new(0));
 
     // output + processing
-    let (tx, rx) = bounded::<Cb>(512);
-    let mut rack = Rack::new(sr as f32);
+    let (mut render, queues) = renderer(e.shared.clone(), sr, live, gtx, di_tuner, tuner_consumer);
     let shared = e.shared.clone();
-    let (mut aprod, mut acons) = rtrb::RingBuffer::<f32>::new(1 << 17);
-    let (mut rprod, mut rcons) = rtrb::RingBuffer::<f32>::new(1 << 18);
-    let mut di: Box<Vec<f32>> = Box::new(vec![]); let mut di_pos = 0usize;
-    let (mut inp, mut l, mut r) = (vec![0f32; 4096], vec![0f32; 4096], vec![0f32; 4096]);
-    let mut metro_n: u64 = 0; let mut tone_seen = shared.test_tone.load(Relaxed); let mut tone_left = 0usize; let mut tone_ph = 0f32;
-    let srf = sr as f32;
-    let mut trash = move |g: Garbage| { let _ = gtx.try_send(g); };
     let nch = out_ch as usize;
     let pair_start = (cfg.output_pair as usize * 2).min(nch.saturating_sub(1) / 2 * 2);
     let mono = cfg.mono || pair_start + 1 == nch;
@@ -505,55 +653,21 @@ fn open_streams(
     #[cfg(windows)]
     let mut output_started = Some(output_started);
     let out_stream = out_dev.build_output_stream_raw(&out_cfg, format, move |data, info| {
-        while let Ok(m) = rx.try_recv() {
-            match m { Cb::Rack(m) => rack.handle(m, &mut trash), Cb::Di(d) => { let old = std::mem::replace(&mut di, d); trash(Garbage::Samples(old)); di_pos = 0; } }
-        }
         let timestamp = info.timestamp();
         let latency = timestamp.playback.duration_since(&timestamp.callback);
         shared.out_latency_us.store(latency.map_or(0, |d| d.as_micros().min(u32::MAX as u128) as u32), Relaxed);
-        if shared.di_restart.swap(false, Relaxed) { di_pos = 0; }
         let frames = data.len() / nch;
-        let mut done = 0;
-        let (mut mr, mut mi, mut mo) = (0f32, 0f32, 0f32);
-        let metro = shared.metro_on.load(Relaxed); let bpm = u2f(shared.bpm.load(Relaxed)).max(20.0); let mlev = u2f(shared.metro_level.load(Relaxed));
-        let tt = shared.test_tone.load(Relaxed); if tt != tone_seen { tone_seen = tt; tone_left = (srf * 0.7) as usize; }
         if live {
             let queued = trim_live_queue(&mut cons, frames, output_capture_frames.load(Relaxed) as usize);
             shared.queued_frames.store(queued as u32, Relaxed);
         }
-        while done < frames {
-            let n = (frames - done).min(inp.len());
-            let input = &mut inp[..n];
-            if live { for s in input.iter_mut() { *s = cons.pop().unwrap_or(0.0); } }
-            else if shared.di_playing.load(Relaxed) && !di.is_empty() { for s in input.iter_mut() { *s = di[di_pos]; di_pos = (di_pos + 1) % di.len(); } }
-            else { input.fill(0.0); }
-            if let Some(tuner) = di_tuner.as_mut() {
-                for &sample in input.iter() {
-                    let _ = tuner.push(sample);
-                }
-            }
-            rack.process(input, &mut l[..n], &mut r[..n], &mut trash);
-            mr = mr.max(rack.meters.raw); mi = mi.max(rack.meters.input); mo = mo.max(rack.meters.output);
-            let rec = shared.recording.load(Relaxed);
-            for i in 0..n {
-                let (mut a, mut b) = (l[i], r[i]);
-                if rec { let _ = rprod.push(a); let _ = rprod.push(b); }
-                let _ = aprod.push(a);
-                if metro { // click on every beat, accent on the first of four
-                    let period = (srf * 60.0 / bpm) as u64; let ph = metro_n % period; let beat = (metro_n / period) % 4;
-                    if (ph as f32) < srf * 0.05 { let t = ph as f32 / srf; let f = if beat == 0 { 1760.0 } else { 1320.0 }; let c = (t * f * std::f32::consts::TAU).sin() * (-t * 90.0).exp() * mlev * 0.5; a += c; b += c; }
-                    metro_n += 1;
-                }
-                if tone_left > 0 { tone_ph += 440.0 / srf; let env = (tone_left as f32 / (srf * 0.05)).min(1.0); let t = (tone_ph * std::f32::consts::TAU).sin() * 0.15 * env; a += t; b += t; tone_left -= 1; }
-                l[i] = a;
-                r[i] = b;
-            }
+        render(frames, &mut |_, input| {
+            for s in input { *s = cons.pop().unwrap_or(0.0); }
+        }, &mut |offset, left, right| {
             sample_types!(format, T, if let Some(data) = data.as_slice_mut::<T>() {
-                render_samples(&mut data[done * nch..(done + n) * nch], nch, pair_start, mono, &l[..n], &r[..n]);
+                render_samples(&mut data[offset*nch..(offset+left.len())*nch], nch, pair_start, mono, left, right);
             });
-            done += n;
-        }
-        shared.meter_raw.store(f2u(mr), Relaxed); shared.meter_in.store(f2u(mi), Relaxed); shared.meter_out.store(f2u(mo), Relaxed); shared.gate_open.store(rack.meters.gate_open, Relaxed);
+        });
         #[cfg(windows)]
         if frames > 0 {
             if let Some(started) = output_started.take() {
@@ -578,7 +692,7 @@ fn open_streams(
     let mut channel = cfg.channel;
     let mut tuner_rate = sr;
     if live {
-        let in_dev = find_input_device(&host, cfg.input.as_deref()).ok_or("вход: нет устройства входа")?;
+        let in_dev = find_input_device(&host, cfg.input.as_deref()).ok_or("вход: выберите доступное устройство входа")?;
         let icfg = in_dev.default_input_config().map_err(|e| format!("вход: {e}"))?;
         in_ch = icfg.channels(); channel = channel.min(in_ch.saturating_sub(1));
         let in_sr = icfg.sample_rate().0;
@@ -608,63 +722,40 @@ fn open_streams(
         s.play().map_err(|e| format!("вход: {e}"))?;
         streams.push(s);
     }
-    *e.tx.lock() = Some(tx);
-    e.shared.live.store(live, Relaxed);
-
-    // analysis / recorder thread for this stream generation
-    let an = e.analysis.clone();
-    {
-        let mut analysis = an.lock();
-        analysis.inp_rate = tuner_rate;
-        analysis.inp.resize(tuner_rate as usize * gc_dsp::analysis::TUNER_WINDOW_MS / 1000, 0.0);
-        analysis.inp_pos = 0;
-        analysis.inp_count = 0;
-        analysis.inp_updated = None;
-    }
-    let analysis_worker = std::thread::Builder::new().name("gc-analysis".into()).spawn(move || loop {
-        let mut got = false;
-        {
-            let mut a = an.lock();
-            while let Ok(x) = acons.pop() {
-                let pos = a.out_pos;
-                a.out[pos] = x;
-                a.out_pos = (pos + 1) % a.out.len();
-                got = true;
-            }
-            let mut count = 0;
-            while let Ok(x) = tuner_consumer.pop() {
-                let pos = a.inp_pos;
-                a.inp[pos] = x;
-                a.inp_pos = (pos + 1) % a.inp.len();
-                count += 1;
-            }
-            if count > 0 {
-                a.inp_count = (a.inp_count + count).min(a.inp.len());
-                a.inp_updated = Some(Instant::now());
-            }
-            if let Some((w, _)) = a.writer.as_mut() {
-                while let Ok(x) = rcons.pop() {
-                    let _ = w.write_sample((x.clamp(-1.0, 1.0) * 32767.0) as i16);
-                }
-            } else {
-                while rcons.pop().is_ok() {}
-            }
-        }
-        if acons.is_abandoned() && !got { break; }
-        std::thread::sleep(Duration::from_millis(15));
-    }).unwrap();
-
+    let analysis_worker = queues.start(e, live, tuner_rate);
     let info = StreamInfo {
+        input_names: vec![], output_names: vec![],
         sample_rate: sr, buffer, output: out_dev.name().unwrap_or_default(), input: in_name,
         in_channels: in_ch, channel, out_channels: out_ch, output_pair: (pair_start / 2) as u16,
         output_default_buffer: use_device_buffer, sample_rates: rates,
     };
-    Ok((ActiveStreams { streams, analysis_worker }, info))
+    Ok((ActiveStreams { streams, #[cfg(windows)] asio: None, analysis_worker }, info))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplex_render_feeds_raw_tuner_and_meters_and_processes_large_blocks() {
+        let shared = Arc::new(Shared::default());
+        let (garbage, _rx) = bounded(16);
+        let (dry, input) = rtrb::RingBuffer::new(8192);
+        let (mut render, mut queues) = renderer(shared.clone(), 48000, true, garbage, Some(dry), input);
+        let frames = 4096 + 137;
+        let mut output = vec![0.0; frames];
+        render(frames, &mut |offset, buf| buf.fill(if offset == 0 { 0.1 } else { -0.3 }),
+            &mut |offset, l, r| {
+                assert_eq!(l, r);
+                output[offset..offset + l.len()].copy_from_slice(l);
+            });
+        assert_eq!(queues.tuner_consumer.slots(), frames);
+        for i in 0..frames {
+            assert_eq!(queues.tuner_consumer.pop().unwrap(), if i < 4096 { 0.1 } else { -0.3 });
+        }
+        assert_eq!(u2f(shared.meter_raw.load(Relaxed)), 0.3);
+        assert!(output[4095] > 0.0 && output[4096] < 0.0);
+    }
 
     #[test]
     fn live_queue_keeps_only_a_small_reserve_at_256_frames() {

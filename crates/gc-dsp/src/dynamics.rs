@@ -3,6 +3,7 @@ use crate::util::db_to_gain;
 
 pub struct Gate { env: f32, g: f32, open: bool, hold: f32, sr: f32, pub threshold_db: f32, pub release_ms: f32, pub active: bool }
 impl Gate {
+    pub fn reset(&mut self) { self.env=0.; self.g=1.; self.open=false; self.hold=0.; }
     pub fn new(sr: f32) -> Self { Self { env: 0.0, g: 1.0, open: false, hold: 0.0, sr, threshold_db: -60.0, release_ms: 80.0, active: true } }
     pub fn is_open(&self) -> bool { self.open }
     pub fn process(&mut self, buf: &mut [f32]) {
@@ -24,7 +25,7 @@ impl Gate {
 }
 
 /// Feed-forward compressor with soft knee (stands in for `DynamicsCompressorNode`, incl. its auto make-up).
-pub struct Compressor { env_db: f32, sr: f32, pub threshold: f32, pub ratio: f32, pub knee: f32, pub attack: f32, pub release: f32, pub auto_makeup: bool }
+pub struct Compressor { pub(crate) env_db: f32, sr: f32, pub threshold: f32, pub ratio: f32, pub knee: f32, pub attack: f32, pub release: f32, pub auto_makeup: bool }
 impl Compressor {
     pub fn new(sr: f32) -> Self { Self { env_db: -120.0, sr, threshold: -24.0, ratio: 12.0, knee: 30.0, attack: 0.003, release: 0.25, auto_makeup: true } }
     fn curve(&self, x_db: f32) -> f32 {
@@ -58,7 +59,7 @@ impl Limiter {
     }
 }
 
-pub struct Envelope { env: f32, sr: f32, pub sensitivity: f32, pub attack_ms: f32, pub release_ms: f32 }
+pub struct Envelope { pub(crate) env: f32, sr: f32, pub sensitivity: f32, pub attack_ms: f32, pub release_ms: f32 }
 impl Envelope {
     pub fn new(sr: f32) -> Self { Self { env: 0.0, sr, sensitivity: 0.5, attack_ms: 5.0, release_ms: 120.0 } }
     #[inline] pub fn tick(&mut self, x: f32) -> f32 {
@@ -71,6 +72,7 @@ impl Envelope {
 
 pub struct Octave { sign: f32, last: f32, env: f32, lp: f32, lp2: f32, k: f32, pub down: f32, pub dry: f32 }
 impl Octave {
+    pub fn reset(&mut self) { self.sign=1.; self.last=0.; self.env=0.; self.lp=0.; self.lp2=0.; }
     pub fn new(sr: f32) -> Self { Self { sign: 1.0, last: 0.0, env: 0.0, lp: 0.0, lp2: 0.0, k: 1.0 - (-2.0 * std::f32::consts::PI * 900.0 / sr).exp(), down: 0.6, dry: 0.8 } }
     pub fn process(&mut self, buf: &mut [f32]) {
         for s in buf.iter_mut() {
@@ -88,6 +90,7 @@ impl Octave {
 /// Two read heads sweeping a circular buffer with Hann crossfade (global Transpose).
 pub struct PitchShift { buf: Vec<f32>, w: usize, phase: f32, win: f32, pub semitones: i32 }
 impl PitchShift {
+    pub fn reset(&mut self) { self.buf.fill(0.); self.w = 0; self.phase = 0.; }
     pub fn new(sr: f32) -> Self { Self { buf: vec![0.0; 8192], w: 0, phase: 0.0, win: (sr * 0.045).floor(), semitones: 0 } }
     pub fn process(&mut self, x: &mut [f32]) {
         if self.semitones == 0 { for s in x.iter() { self.buf[self.w] = *s; self.w = (self.w + 1) % self.buf.len(); } return; }

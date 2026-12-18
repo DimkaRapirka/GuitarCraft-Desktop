@@ -76,6 +76,9 @@ fn chain(app: &JsValue, s: &Value) -> Result<Vec<Value>, JsValue> {
             }
             "amp" => {
                 item["channel"] = data["channel"].clone();
+                if let Some(voice) = data["channels"][text(data, "channel")]["voice"].as_str() {
+                    item["voice"] = json!(voice);
+                }
                 item["channels"] = json!(keys(&EQUIPMENT["channels"]));
                 (
                     EQUIPMENT["params"]["amp"].clone(),
@@ -399,18 +402,22 @@ async fn dispatch(app: JsValue, method: &str, p: Value, src: &str) -> Result<JsV
             call(&cat, "loadUserPedals", &[]).await?;
             result(json!({"created":def["id"],"file":file.as_string()}))
         }
+        "di.list" => {
+            let entries = arrays(&app, "diList")?;
+            result(json!(entries.iter().enumerate().map(|(i, v)| json!({
+                "index":i, "name":v["name"], "group":v["group"], "bpm":v["bpm"],
+                "current":num(&app,"diIndex",-1.) == i as f64
+            })).collect::<Vec<_>>()))
+        }
         "di.play" => {
-            if let Some(i) = p["index"].as_f64().filter(|i| *i >= 0. && i.fract() == 0.) {
-                let d = Array::from(&get(&app, "diList")).get(i as u32);
-                if d.is_object() {
-                    if get(&d, "file").is_truthy() {
-                        call(&engine, "loadDIPath", &[get(&d, "file")]).await?;
-                    } else {
-                        call(&engine, "loadDI", &[get(&d, "url"), get(&d, "name")]).await?;
-                    }
-                }
+            if let Some(index) = p.get("index") {
+                let i = index.as_f64()
+                    .filter(|i| *i >= 0. && *i < u32::MAX as f64 && i.fract() == 0.)
+                    .ok_or_else(|| crate::err("Некорректный номер DI-записи".into()))?;
+                crate::di::select(Some(i as u32)).await?;
+            } else {
+                invoke(&app, "toggleDI", &[true.into()])?;
             }
-            invoke(&app, "toggleDI", &[true.into()])?;
             result(json!({"playing":string(&engine,"diName")}))
         }
         "di.stop" => {
@@ -575,6 +582,7 @@ fn handler(app: JsValue, internal: bool) -> JsValue {
 }
 pub async fn install(app: JsValue) -> Result<(), JsValue> {
     set(&app, "rpc", &handler(app.clone(), true));
+    if crate::host::in_plugin() { return Ok(()) }
     let dispatch = handler(app, false).unchecked_into::<js_sys::Function>();
     let events = get(&get(&web_sys::window().unwrap(), "__TAURI__"), "event");
     let cb = Closure::<dyn Fn(JsValue)>::new(move |event: JsValue| {

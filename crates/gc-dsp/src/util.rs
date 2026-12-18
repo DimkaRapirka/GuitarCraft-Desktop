@@ -8,9 +8,10 @@ pub fn exp_map(t: f32, a: f32, b: f32) -> f32 { a * (b / a).powf(clamp(t, 0.0, 1
 
 /// One-pole parameter smoother, equivalent to Web Audio `setTargetAtTime(v, t, 0.02)`.
 #[derive(Clone, Copy, Debug)]
-pub struct Smooth { pub value: f32, pub target: f32, coef: f32 }
+pub struct Smooth { pub value: f32, pub target: f32, initial: f32, coef: f32 }
 impl Smooth {
-    pub fn new(v: f32, sr: f32, time: f32) -> Self { Self { value: v, target: v, coef: (-1.0 / (sr * time)).exp() } }
+    pub fn new(v: f32, sr: f32, time: f32) -> Self { Self { value: v, target: v, initial: v, coef: (-1.0 / (sr * time)).exp() } }
+    pub fn reset(&mut self) { self.value = self.initial; }
     pub fn set(&mut self, t: f32) { self.target = t; }
     pub fn snap(&mut self, t: f32) { self.target = t; self.value = t; }
     #[inline] pub fn next(&mut self) -> f32 { self.value = self.target + (self.value - self.target) * self.coef; self.value }
@@ -32,6 +33,7 @@ impl Lcg {
 pub enum Wave { Sine, Triangle, Square }
 pub struct Lfo { phase: f32, pub freq: Smooth, pub wave: Wave, sr: f32 }
 impl Lfo {
+    pub fn reset(&mut self) { self.phase = 0.; self.freq.reset(); }
     pub fn new(sr: f32, f: f32, wave: Wave) -> Self { Self { phase: 0.0, freq: Smooth::new(f, sr, 0.02), wave, sr } }
     #[inline] pub fn next(&mut self) -> f32 {
         let f = self.freq.next();

@@ -1,6 +1,6 @@
 {
   "name": "guitarcraft",
-  "version": "0.12.1",
+  "version": "0.14.0",
   "description": "GuitarCraft — desktop electric guitar amp & pedal workstation (Rust core + Tauri)",
   "type": "commonjs",
   "scripts": {
@@ -8,7 +8,8 @@
     "build": "cargo build --release -p guitarcraft -p gc-mcp",
     "mcp": "./target/release/guitarcraft-mcp",
     "render": "cargo run --release -p gc-dsp --example render --",
-    "bundle": "node tools/package.mjs"
+    "bundle": "node tools/package.mjs",
+    "bundle:vst3": "node tools/package-vst3.mjs"
   },
   "license": "MIT",
   "devDependencies": {

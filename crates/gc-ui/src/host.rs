@@ -4,6 +4,10 @@ use js_sys::{Error, Promise};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+pub fn in_plugin() -> bool {
+    web_sys::window().is_some_and(|w| get(&w, "__gcVst").is_truthy())
+}
+
 pub fn now() -> f64 {
     web_sys::window().unwrap().performance().unwrap().now()
 }

@@ -13,7 +13,7 @@ use serde_json::Value;
 pub const SPEED_OF_SOUND: f32 = 343.0;
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct CloseMic { pub on: bool, pub mic: String, pub position: f32, pub distance: f32, pub angle: f32, pub level_db: f32, pub pan: f32, pub phase: bool }
+pub struct CloseMic { pub on: bool, pub mic: String, pub speaker: u8, pub position: f32, pub distance: f32, pub angle: f32, pub level_db: f32, pub pan: f32, pub phase: bool }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoomMics { pub on: bool, pub room: String, pub mic: String, pub distance: f32, pub width: f32, pub level_db: f32, pub lowcut: f32 }
 #[derive(Clone, Debug, PartialEq)]
@@ -44,15 +44,16 @@ pub fn cab_setup(v: &Value) -> CabSetup {
         let m = v.get("mics").and_then(|m| m.get(key)).cloned().unwrap_or(Value::Null);
         if m.is_null() { return d; }
         CloseMic {
+            speaker: m["speaker"].as_f64().filter(|n| (1.0..=4.0).contains(n) && n.fract() == 0.).unwrap_or(0.) as u8,
             on: m.get("on").and_then(|x| x.as_bool()).unwrap_or(d.on), mic: txt(&m, "mic", &d.mic).to_string(),
             position: num(&m, "position", d.position).clamp(0.0, 1.0), distance: num(&m, "distance", d.distance).clamp(0.0, 1.0),
             angle: num(&m, "angle", d.angle).clamp(0.0, 1.0), level_db: num(&m, "level", d.level_db).clamp(-60.0, 12.0),
             pan: num(&m, "pan", d.pan).clamp(-1.0, 1.0), phase: m.get("phase").and_then(|x| x.as_bool()).unwrap_or(d.phase),
         }
     };
-    let a = mic("a", CloseMic { on: true, mic: txt(v, "mic", "dyn57").into(), position: num(v, "position", 0.3), distance: num(v, "distance", 0.2), angle: 0.0,
+    let a = mic("a", CloseMic { on: true, speaker: 0, mic: txt(v, "mic", "dyn57").into(), position: num(v, "position", 0.3), distance: num(v, "distance", 0.2), angle: 0.0,
         level_db: if has_b { db_from_gain(1.0 - blend) } else { 0.0 }, pan: 0.0, phase: false });
-    let b = mic("b", CloseMic { on: has_b, mic: if legacy_b.is_empty() { "ribbon121".into() } else { legacy_b.clone() }, position: num(v, "position2", 0.65),
+    let b = mic("b", CloseMic { on: has_b, speaker: 0, mic: if legacy_b.is_empty() { "ribbon121".into() } else { legacy_b.clone() }, position: num(v, "position2", 0.65),
         distance: num(v, "distance2", 0.25), angle: 0.0, level_db: if has_b { db_from_gain(blend) } else { -6.0 }, pan: 0.0, phase: v["invert2"].as_bool().unwrap_or(false) });
     let r = v.get("room").cloned().unwrap_or(Value::Null);
     let room = RoomMics { on: r.get("on").and_then(|x| x.as_bool()).unwrap_or(false), room: txt(&r, "room", "studio").into(), mic: txt(&r, "mic", "cond414").into(),
@@ -68,7 +69,7 @@ pub fn close_distance_m(d: f32) -> f32 { 0.01 + d * 0.6 }
 
 /// Close-mic IR: cab + mic model, off-axis angle, and `delay_m` of extra flight time.
 pub fn close_mic_ir(sr: f32, cab: &str, m: &CloseMic, delay_m: f32) -> Vec<f32> {
-    let mut ir = crate::ir::cab_ir(sr, cab, &m.mic, m.position, m.distance);
+    let mut ir = crate::ir::speaker_ir(sr, cab, &m.mic, m.position, m.distance, m.speaker);
     if m.angle > 0.0 {
         // pointing the capsule away from the dust cap loses top end and some presence
         let mut f = [Biquad::new(sr, Kind::Highshelf, 2500.0, 0.7, -m.angle * 9.0), Biquad::new(sr, Kind::Peaking, 4200.0, 1.0, -m.angle * 3.0), Biquad::new(sr, Kind::Lowpass, lerp(16000.0, 6500.0, m.angle), 0.6, 0.0)];
@@ -197,7 +198,7 @@ pub fn cab_kernels(sr: f32, s: &CabSetup, user_ir: Option<Vec<f32>>) -> Vec<Vec<
 
 /// Cache key: everything that changes the kernels (levels, pans, phase, mute and solo are applied live).
 pub fn kernel_key(s: &CabSetup) -> String {
-    let m = |c: &CloseMic| format!("{}:{:.3}:{:.3}:{:.3}:{}", c.mic, c.position, c.distance, c.angle, c.on);
+    let m = |c: &CloseMic| format!("{}:{}:{:.3}:{:.3}:{:.3}:{}", c.mic, c.speaker, c.position, c.distance, c.angle, c.on);
     let r = &s.room;
     format!("cab2:{}:{}:{}:{}:{}", s.model, s.ir.as_deref().unwrap_or(""), m(&s.mics[0]), m(&s.mics[1]),
         if r.on { format!("{}:{}:{:.3}:{:.3}:{:.0}", r.room, r.mic, r.distance, r.width, r.lowcut) } else { "off".into() })
@@ -207,6 +208,45 @@ pub fn kernel_key(s: &CabSetup) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn four_by_twelve_speakers_are_independent_and_match_on_the_same_cone() {
+        for model in ["4x12-v", "4x12-g"] {
+            for sr in [44100., 48000., 96000.] {
+                let mic = json!({"on":true,"mic":"dyn57","position":0.3,"distance":0.2});
+                let mut cab = json!({"model":model, "mics":{"a":mic,"b":mic}});
+                let std = cab_kernels(sr, &cab_setup(&cab), None);
+                assert_eq!(std[0], crate::ir::cab_ir(sr,model,"dyn57",0.3,0.2));
+                let mut heard = vec![std[0].clone()];
+                let mut keys = vec![kernel_key(&cab_setup(&cab))];
+                for id in 1..=4 {
+                    cab["mics"]["a"]["speaker"] = json!(id);
+                    let setup = cab_setup(&cab);
+                    let key = kernel_key(&setup);
+                    assert!(!keys.contains(&key));
+                    keys.push(key);
+                    let k = cab_kernels(sr, &setup, None);
+                    assert_eq!(k[1], std[1]);
+                    let energy: f32 = k[0].iter().map(|x| x*x).sum();
+                    assert!((energy - 0.25).abs() < 0.0001);
+                    for other in &heard {
+                        assert!(other.iter().zip(&k[0]).any(|(x,y)| (x-y).abs() > 0.001));
+                    }
+                    heard.push(k[0].clone());
+                }
+                cab["mics"]["b"]["speaker"] = json!(4.0);
+                let pair = cab_kernels(sr, &cab_setup(&cab), None);
+                assert_eq!(pair[0], pair[1]);
+                let ir = cab_kernels(sr, &cab_setup(&cab), Some(vec![1.,0.2]));
+                assert_eq!(ir[0], vec![1.,0.2]);
+                assert!(ir[1].is_empty());
+                for other in ["1x12-open", "1x10-tiny", "2x12-chime"] {
+                    cab["model"] = json!(other);
+                    assert_eq!(cab_kernels(sr, &cab_setup(&cab), None)[0], crate::ir::cab_ir(sr,other,"dyn57",0.3,0.2));
+                }
+            }
+        }
+    }
 
     #[test]
     fn legacy_presets_map_to_two_close_mics() {

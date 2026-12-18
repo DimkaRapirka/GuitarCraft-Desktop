@@ -1,6 +1,6 @@
 [package]
 name = "guitarcraft"
-version = "0.12.1"
+version = "0.14.0"
 edition = "2021"
 description = "GuitarCraft — desktop electric guitar amp & pedal workstation (Rust core)"
 
@@ -29,6 +29,9 @@ dirs = "5"
 getrandom = "0.3"
 arboard = { version = "3", default-features = false }
 tauri-plugin-updater = "2"
+
+[target.'cfg(windows)'.dependencies]
+maolan-asio = { path = "../vendor/maolan-asio" }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

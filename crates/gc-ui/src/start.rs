@@ -39,15 +39,10 @@ fn on_state(kind: String, meta: JsValue) -> Result<(), JsValue> {
             crate::transport::render_footer()
         });
     }
-    invoke(
-        &engine,
-        if kind == "structure" {
-            "build"
-        } else {
-            "applyParams"
-        },
-        &[state],
-    )?;
+    // DAW recall and automation already reached the native processor.
+    if source != "host" {
+        invoke(&engine, if kind == "structure" { "build" } else { "applyParams" }, &[state])?;
+    }
     if source == "midi" {
         if !get(&a, "refreshQueued").is_truthy() {
             set(&a, "refreshQueued", &true.into());
@@ -68,7 +63,7 @@ fn on_state(kind: String, meta: JsValue) -> Result<(), JsValue> {
     }
     call("renderPresetBar", &[])?;
     let label = string(&meta, "label");
-    if !source.is_empty() && source != "ui" && !label.is_empty() {
+    if !source.is_empty() && source != "ui" && source != "host" && !label.is_empty() {
         call(
             "toast",
             &[
@@ -115,7 +110,7 @@ fn keyboard(e: KeyboardEvent) -> Result<(), JsValue> {
             e.prevent_default();
             call("savePreset", &[false.into()])?;
         }
-        " " if e.target().is_some_and(|t| {
+        " " if !crate::host::in_plugin() && e.target().is_some_and(|t| {
             doc()
                 .body()
                 .is_some_and(|b| JsValue::from(t) == JsValue::from(b))
@@ -132,6 +127,11 @@ fn keyboard(e: KeyboardEvent) -> Result<(), JsValue> {
 }
 #[wasm_bindgen]
 impl Desktop {
+    #[wasm_bindgen(js_name=refreshDelay)]
+    pub fn refresh_delay(&self) -> Result<(), JsValue> {
+        crate::racks::lcd(&app(), "delay")
+    }
+
     #[wasm_bindgen(js_name=onSettings)]
     pub fn on_settings(&self, p: JsValue) -> Result<(), JsValue> {
         let a = app();
@@ -167,6 +167,7 @@ pub async fn start() -> Result<(), JsValue> {
     let e: JsValue = crate::engine::RustEngine::new(pr.clone())?.into();
     set(&a, "engine", &e);
     let cfg = js_sys::Object::new();
+    set(&cfg, "deferDevice", &(!string(&s, "asioDriver").is_empty()).into());
     set(&cfg, "mode", &"di".into());
     for (k, from) in [
         ("buffer", "bufferSize"),
@@ -199,7 +200,12 @@ pub async fn start() -> Result<(), JsValue> {
     });
     invoke(&st, "subscribe", &[cb.into_js_value()])?;
     crate::presets::refresh().await?;
-    if let Some(p) = Array::from(&get(&a, "presets"))
+    let plugin = crate::host::in_plugin();
+    if plugin {
+        let rig = crate::host::command("rack_open", &JsValue::UNDEFINED).await?;
+        invoke(&pr, "load", &[rig, JsValue::UNDEFINED, "DAW".into()])?;
+        invoke(&st, "changed", &["structure".into(),js(&json!({"source":"host"}))?])?;
+    } else if let Some(p) = Array::from(&get(&a, "presets"))
         .iter()
         .find(|p| string(p, "name") == "Crunch — Brit")
     {
@@ -216,21 +222,15 @@ pub async fn start() -> Result<(), JsValue> {
     set(&e, "bpm", &get(&s, "bpm"));
     set(&a, "midi", &crate::midi::Midi::new(a.clone()).into());
     set(&a, "demo", &crate::demo::Demo::new(a.clone()).into());
-    let files = js(
-        &json!([{"name":"Риффы — палм-мьют","url":"assets/di/di_riff.wav"},{"name":"Аккорды — открытые","url":"assets/di/di_chords.wav"},{"name":"Лид — фраза","url":"assets/di/di_lead.wav"},{"name":"Открытые струны","url":"assets/di/di_open_strings.wav"}]),
-    )?;
-    set(&a, "diList", &files);
-    let first = Array::from(&files).get(0);
-    if let Err(err) = resolved(invoke(
-        &e,
-        "loadDI",
-        &[get(&first, "url"), get(&first, "name")],
-    )?)
-    .await
-    {
-        toast_error(&err);
+    if !plugin {
+        if let Err(err) = crate::di::init(&a).await {
+            toast_error(&err);
+        }
+        preferences::apply_audio(a.clone()).await?;
+    } else {
+        set(&get(&a, "tuner"), "ref", &get(&s, "tunerRef"));
+        set(&get(&a, "tuner"), "mute", &get(&s, "tunerMute"));
     }
-    preferences::apply_audio(a.clone()).await?;
     crate::transport::render_footer()?;
     crate::transport::tick([(0., 0.); 2])?;
     listen(&doc(), "knob-menu", |ev| {
@@ -251,6 +251,7 @@ pub async fn start() -> Result<(), JsValue> {
         crate::editor::report(keyboard(e.unchecked_into()))
     });
     crate::rpc::install(a).await?;
+    if plugin { return Ok(()) }
     wasm_bindgen_futures::spawn_local(async {
         if let Err(err) = crate::updates::check().await {
             web_sys::console::debug_1(&err);

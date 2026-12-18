@@ -86,6 +86,9 @@ impl Project {
     pub fn clear_history(&self) {
         self.rig.borrow_mut().session.clear_history();
     }
+    pub fn follow_host(&self, rig: JsValue) -> Result<(), JsValue> {
+        self.rig.borrow_mut().session.follow_host(&read(rig)?).map_err(err)
+    }
     pub fn load(&self, doc: JsValue, file: Option<String>, bank: &str) -> Result<(), JsValue> {
         self.rig
             .borrow_mut()
@@ -229,6 +232,7 @@ mod desktop;
 
 mod presets;
 
+mod di;
 mod transport;
 
 mod start;
