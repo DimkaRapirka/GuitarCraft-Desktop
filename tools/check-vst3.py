@@ -30,8 +30,13 @@ def explain_windows_load_failure():
 
 
 def load():
+    # Pedalboard's JUCE accepts only a single-file .vst3 on Windows, so pass the
+    # module inside the bundle there. DAWs scan the bundle directory itself.
+    path = bundle
+    if sys.platform == "win32" and Path(bundle).is_dir():
+        path = str(Path(bundle, "Contents", "x86_64-win", "GuitarCraft.vst3"))
     try:
-        plugin = load_plugin(bundle)
+        plugin = load_plugin(path)
     except ImportError:
         if sys.platform == "win32":
             explain_windows_load_failure()
